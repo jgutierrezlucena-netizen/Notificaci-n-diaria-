@@ -1,0 +1,465 @@
+package com.example.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AppDatabase
+import com.example.data.AppPreferences
+import com.example.data.DateKey
+import com.example.data.DateUtils
+import com.example.data.LockType
+import com.example.data.PaymentDayEntity
+import com.example.data.PaymentRepository
+import com.example.data.PaymentStatus
+import com.example.data.ReminderSettings
+import com.example.data.SecuritySettings
+import com.example.data.UserPreferences
+import com.example.data.YearMonthKey
+import com.example.notifications.ReminderScheduler
+import com.example.security.BiometricStatus
+import com.example.security.SecurityHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+enum class AppRoute {
+    HOME,
+    SETTINGS
+}
+
+data class MonthStats(
+    val daysToPay: Int = 30,
+    val daysPaid: Int = 0,
+    val daysUnpaid: Int = 0,
+    val currentStreak: Int = 0,
+    val totalPaidAmount: Long? = null,
+    val totalPendingAmount: Long? = null
+)
+
+data class MainUiState(
+    val isReady: Boolean = false,
+    val isUnlocked: Boolean = true,
+    val currentRoute: AppRoute = AppRoute.HOME,
+    val today: DateKey = DateUtils.today(),
+    val displayedMonth: YearMonthKey = DateUtils.currentYearMonth(),
+    val entriesByDate: Map<String, PaymentDayEntity> = emptyMap(),
+    val stats: MonthStats = MonthStats(),
+    val hasSampleEntries: Boolean = false,
+    val preferences: UserPreferences = UserPreferences(),
+    val biometricStatus: BiometricStatus = BiometricStatus.UNAVAILABLE,
+    val feedbackMessage: String? = null,
+    val shouldShowConfirmPopup: Boolean = false
+) {
+    val todayEntry: PaymentDayEntity?
+        get() = entriesByDate[today.toIsoString()]
+}
+
+class PagoDiarioViewModel(application: Application) : AndroidViewModel(application) {
+    private val appContext = application.applicationContext
+    private val dao = AppDatabase.getInstance(appContext).paymentDao()
+    private val repository = PaymentRepository(appContext, dao)
+    private val preferencesStore = AppPreferences(appContext)
+
+    private val displayedMonth = MutableStateFlow(DateUtils.currentYearMonth())
+    private val currentRoute = MutableStateFlow(AppRoute.HOME)
+    private val isUnlocked = MutableStateFlow(true)
+    private val isInitialized = MutableStateFlow(false)
+    private val feedbackMessage = MutableStateFlow<String?>(null)
+    private val biometricStatus = MutableStateFlow(SecurityHelper.checkBiometricStatus(appContext))
+    private val confirmPopupDismissed = MutableStateFlow(false)
+    private val forceShowConfirmPopup = MutableStateFlow(false)
+
+    private var suppressAutoLockOnce = false
+
+    val uiState: StateFlow<MainUiState> = combine(
+        repository.allEntriesFlow,
+        preferencesStore.preferencesFlow,
+        displayedMonth,
+        currentRoute,
+        combine(
+            isUnlocked,
+            isInitialized,
+            feedbackMessage,
+            biometricStatus,
+            combine(confirmPopupDismissed, forceShowConfirmPopup) { dismissed, forced -> dismissed to forced }
+        ) { unlocked, ready, msg, bio, popupPair ->
+            InternalUiFlags(unlocked, ready, msg, bio, popupPair.first, popupPair.second)
+        }
+    ) { entries, prefs, month, route, flags ->
+        val today = DateUtils.today()
+        val entriesMap = entries.associateBy { it.dateIso }
+        val stats = computeStats(month, today, entriesMap, prefs)
+        val unlockedNow = !prefs.security.isLockActive || flags.unlocked
+        val todayUnmarked = entriesMap[today.toIsoString()] == null
+        val showPopup = flags.ready && unlockedNow && route == AppRoute.HOME && (
+            flags.forcePopup || (prefs.reminders.popupPromptEnabled && !flags.popupDismissed && todayUnmarked)
+        )
+        MainUiState(
+            isReady = flags.ready,
+            isUnlocked = unlockedNow,
+            currentRoute = route,
+            today = today,
+            displayedMonth = month,
+            entriesByDate = entriesMap,
+            stats = stats,
+            hasSampleEntries = entries.any { it.isSample },
+            preferences = prefs,
+            biometricStatus = flags.bioStatus,
+            feedbackMessage = flags.feedback,
+            shouldShowConfirmPopup = showPopup
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = MainUiState()
+    )
+
+    init {
+        viewModelScope.launch {
+            val initialPrefs = preferencesStore.preferencesFlow.first()
+            if (!initialPrefs.hasSeededSample) {
+                repository.seedSampleDataForCurrentMonth()
+                preferencesStore.markSampleSeeded()
+            }
+            if (initialPrefs.security.isLockActive) {
+                isUnlocked.value = false
+            }
+            ReminderScheduler.applySettings(appContext, initialPrefs.reminders)
+            isInitialized.value = true
+        }
+    }
+
+    fun refreshBiometricStatus() {
+        biometricStatus.value = SecurityHelper.checkBiometricStatus(appContext)
+    }
+
+    fun suppressNextAutoLock() {
+        suppressAutoLockOnce = true
+    }
+
+    fun onAppBackgrounded() {
+        if (suppressAutoLockOnce) {
+            suppressAutoLockOnce = false
+            return
+        }
+        val security = uiState.value.preferences.security
+        if (security.isLockActive && security.autoLockEnabled) {
+            isUnlocked.value = false
+        }
+    }
+
+    fun lockNow() {
+        if (uiState.value.preferences.security.isLockActive) {
+            isUnlocked.value = false
+            currentRoute.value = AppRoute.HOME
+        }
+    }
+
+    fun navigateTo(route: AppRoute) {
+        if (route == AppRoute.SETTINGS) {
+            refreshBiometricStatus()
+        }
+        currentRoute.value = route
+    }
+
+    fun changeMonth(delta: Int) {
+        displayedMonth.update { it.plusMonths(delta) }
+    }
+
+    fun jumpToTodayMonth() {
+        displayedMonth.value = DateUtils.currentYearMonth()
+    }
+
+    fun markDay(dateKey: DateKey, status: PaymentStatus) {
+        viewModelScope.launch {
+            repository.setStatus(dateKey.toIsoString(), status)
+        }
+    }
+
+    fun markToday(status: PaymentStatus) {
+        val today = DateUtils.today()
+        displayedMonth.value = YearMonthKey(today.year, today.month)
+        confirmPopupDismissed.value = true
+        forceShowConfirmPopup.value = false
+        markDay(today, status)
+    }
+
+    fun requestConfirmPopup() {
+        currentRoute.value = AppRoute.HOME
+        forceShowConfirmPopup.value = true
+    }
+
+    fun dismissConfirmPopup() {
+        confirmPopupDismissed.value = true
+        forceShowConfirmPopup.value = false
+    }
+
+    fun clearDay(dateKey: DateKey) {
+        viewModelScope.launch {
+            repository.clearDay(dateKey.toIsoString())
+        }
+    }
+
+    fun updateDayNote(dateKey: DateKey, note: String) {
+        viewModelScope.launch {
+            repository.updateNote(dateKey.toIsoString(), note)
+        }
+    }
+
+    fun attachReceipt(dateKey: DateKey, uri: Uri) {
+        viewModelScope.launch {
+            val savedPath = repository.saveReceiptFromUri(dateKey.toIsoString(), uri)
+            if (savedPath != null) {
+                feedbackMessage.value = "Recibo guardado"
+            } else {
+                feedbackMessage.value = "No se pudo guardar el recibo"
+            }
+        }
+    }
+
+    fun removeReceipt(dateKey: DateKey) {
+        viewModelScope.launch {
+            repository.removeReceipt(dateKey.toIsoString())
+            feedbackMessage.value = "Recibo eliminado"
+        }
+    }
+
+    fun clearSampleEntries() {
+        viewModelScope.launch {
+            repository.deleteSampleEntries()
+            feedbackMessage.value = "Días de ejemplo borrados"
+        }
+    }
+
+    fun clearEntireCalendar() {
+        viewModelScope.launch {
+            repository.clearAll()
+            feedbackMessage.value = "Calendario borrado"
+        }
+    }
+
+    fun setReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setReminderEnabled(enabled)
+            val updated = uiState.value.preferences.reminders.copy(enabled = enabled)
+            ReminderScheduler.applySettings(appContext, updated)
+        }
+    }
+
+    fun setFirstReminderTime(hour: Int, minute: Int) {
+        viewModelScope.launch {
+            preferencesStore.setFirstReminderTime(hour, minute)
+            val updated = uiState.value.preferences.reminders.copy(
+                firstHour = hour,
+                firstMinute = minute
+            )
+            ReminderScheduler.applySettings(appContext, updated)
+        }
+    }
+
+    fun setSecondReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setSecondReminderEnabled(enabled)
+            val updated = uiState.value.preferences.reminders.copy(secondEnabled = enabled)
+            ReminderScheduler.applySettings(appContext, updated)
+        }
+    }
+
+    fun setSecondReminderTime(hour: Int, minute: Int) {
+        viewModelScope.launch {
+            preferencesStore.setSecondReminderTime(hour, minute)
+            val updated = uiState.value.preferences.reminders.copy(
+                secondHour = hour,
+                secondMinute = minute
+            )
+            ReminderScheduler.applySettings(appContext, updated)
+        }
+    }
+
+    fun setSoundEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setSoundEnabled(enabled)
+        }
+    }
+
+    fun setPopupPromptEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setPopupPromptEnabled(enabled)
+        }
+    }
+
+    fun triggerTestReminder() {
+        val sound = uiState.value.preferences.reminders.soundEnabled
+        val sent = ReminderScheduler.showImmediateNotification(
+            context = appContext,
+            soundEnabled = sound
+        )
+        feedbackMessage.value = if (sent) {
+            "Notificación de prueba enviada"
+        } else {
+            "Activa el permiso de notificaciones para recibir avisos"
+        }
+    }
+
+    fun updateMonthlyTargetDays(rawText: String) {
+        val digits = rawText.filter { it.isDigit() }
+        val parsed = digits.toIntOrNull()?.takeIf { it in 1..31 }
+        viewModelScope.launch {
+            preferencesStore.setMonthlyTargetDays(parsed)
+        }
+    }
+
+    fun updateDailyAmount(rawText: String) {
+        val digits = rawText.filter { it.isDigit() }
+        val parsed = digits.toLongOrNull()?.takeIf { it > 0L }
+        viewModelScope.launch {
+            preferencesStore.setDailyAmount(parsed)
+        }
+    }
+
+    fun setLockCredential(type: LockType, secret: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            val salt = SecurityHelper.generateSaltHex()
+            val hash = withContext(Dispatchers.Default) {
+                SecurityHelper.hashSecret(secret, salt)
+            }
+            preferencesStore.saveLockCredential(type, hash, salt)
+            isUnlocked.value = true
+            feedbackMessage.value = if (type == LockType.PIN) {
+                "PIN configurado correctamente"
+            } else {
+                "Contraseña configurada correctamente"
+            }
+            onDone()
+        }
+    }
+
+    fun disableLock() {
+        viewModelScope.launch {
+            preferencesStore.disableLock()
+            isUnlocked.value = true
+            feedbackMessage.value = "Bloqueo desactivado"
+        }
+    }
+
+    fun setBiometricEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setBiometricEnabled(enabled)
+        }
+    }
+
+    fun setAutoLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setAutoLockEnabled(enabled)
+        }
+    }
+
+    fun unlockWithBiometric() {
+        viewModelScope.launch {
+            preferencesStore.resetFailedAttempts()
+            isUnlocked.value = true
+        }
+    }
+
+    suspend fun verifyCurrentSecret(input: String): Boolean {
+        val sec = uiState.value.preferences.security
+        return withContext(Dispatchers.Default) {
+            SecurityHelper.verifySecret(input, sec.credentialHash, sec.credentialSalt)
+        }
+    }
+
+    fun verifyAndUnlock(input: String, onResult: (Boolean, Long) -> Unit) {
+        viewModelScope.launch {
+            val sec = preferencesStore.getSnapshot().security
+            val now = System.currentTimeMillis()
+            if (sec.lockoutUntilMillis > now) {
+                onResult(false, sec.lockoutUntilMillis)
+                return@launch
+            }
+
+            val ok = withContext(Dispatchers.Default) {
+                SecurityHelper.verifySecret(input, sec.credentialHash, sec.credentialSalt)
+            }
+            if (ok) {
+                preferencesStore.resetFailedAttempts()
+                isUnlocked.value = true
+                onResult(true, 0L)
+            } else {
+                val attempts = sec.failedAttempts + 1
+                val lockoutUntil = if (attempts >= MAX_FAILED_ATTEMPTS) {
+                    System.currentTimeMillis() + LOCKOUT_DURATION_MS
+                } else {
+                    0L
+                }
+                val nextAttempts = if (lockoutUntil > 0L) 0 else attempts
+                preferencesStore.recordFailedAttempt(nextAttempts, lockoutUntil)
+                onResult(false, lockoutUntil)
+            }
+        }
+    }
+
+    fun consumeFeedback() {
+        feedbackMessage.value = null
+    }
+
+    private fun computeStats(
+        month: YearMonthKey,
+        today: DateKey,
+        entriesMap: Map<String, PaymentDayEntity>,
+        prefs: UserPreferences
+    ): MonthStats {
+        val monthPrefix = String.format(Locale.US, "%04d-%02d-", month.year, month.month)
+        val paidInMonth = entriesMap.values.count {
+            it.dateIso.startsWith(monthPrefix) && it.paymentStatus == PaymentStatus.PAID
+        }
+        val daysToPay = prefs.monthlyTargetDays ?: month.daysInMonth()
+        val daysUnpaid = (daysToPay - paidInMonth).coerceAtLeast(0)
+
+        // Streak counting backwards from today (if paid) or yesterday (if today is unmarked/unpaid)
+        val todayPaid = entriesMap[today.toIsoString()]?.paymentStatus == PaymentStatus.PAID
+        var cursor = if (todayPaid) today else DateUtils.addDays(today, -1)
+        var streak = 0
+        while (true) {
+            val entry = entriesMap[cursor.toIsoString()]
+            if (entry?.paymentStatus == PaymentStatus.PAID) {
+                streak++
+                cursor = DateUtils.addDays(cursor, -1)
+            } else {
+                break
+            }
+        }
+
+        val dailyAmount = prefs.dailyAmount
+        return MonthStats(
+            daysToPay = daysToPay,
+            daysPaid = paidInMonth,
+            daysUnpaid = daysUnpaid,
+            currentStreak = streak,
+            totalPaidAmount = dailyAmount?.let { it * paidInMonth },
+            totalPendingAmount = dailyAmount?.let { it * daysUnpaid }
+        )
+    }
+
+    private data class InternalUiFlags(
+        val unlocked: Boolean,
+        val ready: Boolean,
+        val feedback: String?,
+        val bioStatus: BiometricStatus,
+        val popupDismissed: Boolean,
+        val forcePopup: Boolean
+    )
+
+    companion object {
+        const val MAX_FAILED_ATTEMPTS = 5
+        const val LOCKOUT_DURATION_MS = 30_000L
+    }
+}

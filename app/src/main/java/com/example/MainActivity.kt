@@ -1,0 +1,185 @@
+package com.example
+
+import android.content.Intent
+import android.graphics.Color
+import android.os.Bundle
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.notifications.ReminderScheduler
+import com.example.security.SecurityHelper
+import com.example.ui.AppRoute
+import com.example.ui.ConfirmTodayPopupDialog
+import com.example.ui.HomeScreen
+import com.example.ui.LockScreen
+import com.example.ui.PagoDiarioViewModel
+import com.example.ui.SettingsScreen
+import com.example.ui.theme.PagoDiarioTheme
+import com.example.ui.theme.RoyalBlue
+import com.example.data.PaymentStatus
+
+class MainActivity : FragmentActivity() {
+    private val viewModel: PagoDiarioViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        )
+
+        if (intent?.getBooleanExtra(ReminderScheduler.EXTRA_SHOW_CONFIRM_POPUP, false) == true) {
+            viewModel.requestConfirmPopup()
+        }
+
+        lifecycle.addObserver(
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) {
+                    viewModel.onAppBackgrounded()
+                } else if (event == Lifecycle.Event.ON_RESUME) {
+                    viewModel.refreshBiometricStatus()
+                }
+            }
+        )
+
+        setContent {
+            PagoDiarioTheme {
+                val state by viewModel.uiState.collectAsStateWithLifecycle()
+                val snackbarHostState = remember { SnackbarHostState() }
+
+                val useDarkStatusIcons = state.isReady && state.isUnlocked && state.currentRoute == AppRoute.SETTINGS
+                LaunchedEffect(useDarkStatusIcons) {
+                    androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)
+                        .isAppearanceLightStatusBars = useDarkStatusIcons
+                }
+
+                LaunchedEffect(state.feedbackMessage) {
+                    val message = state.feedbackMessage
+                    if (!message.isNullOrEmpty()) {
+                        snackbarHostState.showSnackbar(message)
+                        viewModel.consumeFeedback()
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (!state.isReady) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(RoyalBlue)
+                        )
+                    } else if (!state.isUnlocked) {
+                        LockScreen(
+                            security = state.preferences.security,
+                            biometricStatus = state.biometricStatus,
+                            onVerifySecret = viewModel::verifyAndUnlock,
+                            onRequestBiometric = {
+                                viewModel.suppressNextAutoLock()
+                                SecurityHelper.showBiometricPrompt(
+                                    activity = this@MainActivity,
+                                    onSuccess = { viewModel.unlockWithBiometric() }
+                                )
+                            }
+                        )
+                    } else {
+                        Crossfade(
+                            targetState = state.currentRoute,
+                            label = "route_crossfade"
+                        ) { route ->
+                            when (route) {
+                                AppRoute.HOME -> HomeScreen(
+                                    state = state,
+                                    onMarkToday = viewModel::markToday,
+                                    onMarkDay = viewModel::markDay,
+                                    onClearDay = viewModel::clearDay,
+                                    onUpdateNote = viewModel::updateDayNote,
+                                    onAttachReceipt = viewModel::attachReceipt,
+                                    onRemoveReceipt = viewModel::removeReceipt,
+                                    onChangeMonth = viewModel::changeMonth,
+                                    onClearSample = viewModel::clearSampleEntries,
+                                    onOpenSettings = { viewModel.navigateTo(AppRoute.SETTINGS) },
+                                    onLockNow = viewModel::lockNow,
+                                    onBeforeLaunchExternalPicker = viewModel::suppressNextAutoLock
+                                )
+
+                                AppRoute.SETTINGS -> SettingsScreen(
+                                    state = state,
+                                    onBack = { viewModel.navigateTo(AppRoute.HOME) },
+                                    onReminderEnabledChange = viewModel::setReminderEnabled,
+                                    onFirstTimeChange = viewModel::setFirstReminderTime,
+                                    onSecondEnabledChange = viewModel::setSecondReminderEnabled,
+                                    onSecondTimeChange = viewModel::setSecondReminderTime,
+                                    onSoundEnabledChange = viewModel::setSoundEnabled,
+                                    onPopupPromptEnabledChange = viewModel::setPopupPromptEnabled,
+                                    onTestReminder = viewModel::triggerTestReminder,
+                                    onMonthlyTargetDaysChange = viewModel::updateMonthlyTargetDays,
+                                    onDailyAmountChange = viewModel::updateDailyAmount,
+                                    onSetLockCredential = viewModel::setLockCredential,
+                                    onDisableLock = viewModel::disableLock,
+                                    onVerifyCurrentSecret = viewModel::verifyCurrentSecret,
+                                    onBiometricEnabledChange = viewModel::setBiometricEnabled,
+                                    onAutoLockEnabledChange = viewModel::setAutoLockEnabled,
+                                    onClearAllCalendar = viewModel::clearEntireCalendar,
+                                    onBeforeLaunchExternal = viewModel::suppressNextAutoLock
+                                )
+                            }
+                        }
+
+                        if (state.shouldShowConfirmPopup) {
+                            ConfirmTodayPopupDialog(
+                                today = state.today,
+                                dailyAmount = state.preferences.dailyAmount,
+                                onConfirmPaid = { viewModel.markToday(PaymentStatus.PAID) },
+                                onConfirmUnpaid = { viewModel.markToday(PaymentStatus.UNPAID) },
+                                onDismiss = viewModel::dismissConfirmPopup
+                            )
+                        }
+                    }
+
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 16.dp)
+                    ) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            containerColor = MaterialTheme.colorScheme.onBackground,
+                            contentColor = MaterialTheme.colorScheme.background
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(ReminderScheduler.EXTRA_SHOW_CONFIRM_POPUP, false)) {
+            viewModel.requestConfirmPopup()
+        }
+    }
+}

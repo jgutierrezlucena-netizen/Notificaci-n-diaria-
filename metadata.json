@@ -1,0 +1,6 @@
+{
+  "name": "PagoDiario",
+  "description": "Control de pagos diarios con calendario, recibos, recordatorios y bloqueo con PIN, contraseña o huella dactilar.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
