@@ -74,6 +74,7 @@ import com.example.R
 import com.example.data.DateKey
 import com.example.data.DateUtils
 import com.example.data.PaymentDayEntity
+import com.example.data.PaymentSchedule
 import com.example.data.PaymentStatus
 import com.example.data.YearMonthKey
 import com.example.ui.theme.DisplayFontFamily
@@ -405,6 +406,39 @@ fun HomeScreen(
                 }
             }
 
+            val schedule = state.preferences.paymentSchedule
+            if (!schedule.isEveryDay) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onOpenSettings)
+                        .testTag("home_schedule_pill"),
+                    shape = RoundedCornerShape(20.dp),
+                    color = SurfaceCard
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(RoyalBlue, CircleShape)
+                        )
+                        Text(
+                            text = "Días de pago: ${schedule.summarySpanish()}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
+                            ),
+                            color = RoyalBlue
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
             // Weekday labels: L M M J V S D
@@ -430,6 +464,7 @@ fun HomeScreen(
                 yearMonth = state.displayedMonth,
                 today = state.today,
                 entriesByDate = state.entriesByDate,
+                schedule = schedule,
                 onDayClick = { selectedDate = it }
             )
 
@@ -589,6 +624,7 @@ private fun CalendarGrid(
     yearMonth: YearMonthKey,
     today: DateKey,
     entriesByDate: Map<String, PaymentDayEntity>,
+    schedule: PaymentSchedule,
     onDayClick: (DateKey) -> Unit
 ) {
     val firstOffset = yearMonth.firstDayOfWeekMondayIndex()
@@ -616,12 +652,15 @@ private fun CalendarGrid(
                         val entry = entriesByDate[dateKey.toIsoString()]
                         val isToday = dateKey == today
                         val isFuture = dateKey > today
+                        val isScheduled = schedule.isPaymentDay(dateKey)
 
                         CalendarDayCell(
                             dayNumber = dayNumber,
                             entry = entry,
                             isToday = isToday,
                             isFuture = isFuture,
+                            isScheduled = isScheduled,
+                            showScheduleMarkers = !schedule.isEveryDay,
                             modifier = Modifier.weight(1f),
                             onClick = { onDayClick(dateKey) }
                         )
@@ -638,6 +677,8 @@ private fun CalendarDayCell(
     entry: PaymentDayEntity?,
     isToday: Boolean,
     isFuture: Boolean,
+    isScheduled: Boolean,
+    showScheduleMarkers: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -663,19 +704,32 @@ private fun CalendarDayCell(
                 .background(PureWhite, CircleShape)
                 .border(2.dp, UnpaidRed, CircleShape)
 
-            null -> if (isToday) {
-                Modifier
+            null -> when {
+                isToday && isScheduled && showScheduleMarkers -> Modifier
                     .size(44.dp)
                     .background(SurfaceToday, CircleShape)
-            } else {
-                Modifier.size(44.dp)
+                    .border(1.5.dp, RoyalBlue.copy(alpha = 0.55f), CircleShape)
+
+                isToday -> Modifier
+                    .size(44.dp)
+                    .background(SurfaceToday, CircleShape)
+
+                showScheduleMarkers && isScheduled -> Modifier
+                    .size(44.dp)
+                    .border(1.3.dp, RoyalBlue.copy(alpha = 0.35f), CircleShape)
+
+                else -> Modifier.size(44.dp)
             }
         }
 
         val textColor = when (status) {
             PaymentStatus.PAID -> PureWhite
             PaymentStatus.UNPAID -> UnpaidRed
-            null -> if (isFuture) SlateLight else NavyInk
+            null -> when {
+                showScheduleMarkers && !isScheduled -> SlateLight.copy(alpha = 0.65f)
+                isFuture -> SlateLight
+                else -> NavyInk
+            }
         }
 
         Box(modifier = circleModifier, contentAlignment = Alignment.Center) {

@@ -57,4 +57,22 @@
     <string name="update_up_to_date">Ya tienes la última versión</string>
     <string name="update_check_error">No se pudo verificar si hay actualizaciones</string>
     <string name="cd_dismiss_update">Cerrar aviso de actualización</string>
+    <string name="auth_hero_subtitle">Guarda tu historial de pagos en la nube y mantenlo sincronizado al cambiar de teléfono.</string>
+    <string name="auth_feature_sync_title">Tus datos siempre seguros</string>
+    <string name="auth_feature_sync_desc">Inicia sesión con tu cuenta de Google para recuperar tu calendario y configuración.</string>
+    <string name="auth_feature_schedule_title">Elige tus días de pago</string>
+    <string name="auth_feature_schedule_desc">Marca días específicos de la semana o fechas exactas del mes.</string>
+    <string name="auth_feature_security_title">PIN y huella dactilar</string>
+    <string name="auth_feature_security_desc">Protege tu acceso diario con bloqueo local adicional.</string>
+    <string name="auth_google_button">Continuar con Google</string>
+    <string name="auth_signing_in">Iniciando sesión…</string>
+    <string name="auth_google_note">La recuperación de cuenta y verificación se gestionan de forma segura con Google.</string>
+    <string name="account_section_title">Cuenta y sincronización</string>
+    <string name="account_synced_status">Sincronizado en la nube</string>
+    <string name="account_sign_out">Cerrar sesión</string>
+    <string name="schedule_section_title">Días de pago</string>
+    <string name="schedule_section_subtitle">Elige qué días debes realizar tus pagos</string>
+    <string name="schedule_mode_weekdays">Por semana</string>
+    <string name="schedule_mode_month_days">Del mes</string>
+    <string name="schedule_select_month_days">Elegir días del mes (1–31)</string>
 </resources>

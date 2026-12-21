@@ -1,0 +1,134 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Common helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateId(dayId) {
+      return dayId is string && dayId.size() == 10 && dayId.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.scheduleMode in ['WEEKDAYS', 'MONTH_DAYS'] &&
+             data.selectedWeekdays is list &&
+             data.selectedWeekdays.size() <= 7 &&
+             (data.selectedWeekdays.size() == 0 || data.selectedWeekdays[0] is int) &&
+             data.selectedMonthDays is list &&
+             data.selectedMonthDays.size() <= 31 &&
+             (data.selectedMonthDays.size() == 0 || data.selectedMonthDays[0] is int) &&
+             data.sampleSeeded is bool &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+             (!('monthlyTargetDays' in data) || (data.monthlyTargetDays is int && data.monthlyTargetDays >= 1 && data.monthlyTargetDays <= 31)) &&
+             (!('dailyAmount' in data) || (data.dailyAmount is int && data.dailyAmount >= 1 && data.dailyAmount <= 1000000000));
+    }
+
+    function isValidPaymentDay(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidDateId(data.dateIso) &&
+             data.status in ['PAID', 'UNPAID'] &&
+             data.sample is bool &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 300));
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidUserId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidUserId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'scheduleMode', 'selectedWeekdays', 'selectedMonthDays',
+                         'sampleSeeded', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'email', 'displayName', 'scheduleMode', 'selectedWeekdays',
+                         'selectedMonthDays', 'monthlyTargetDays', 'dailyAmount',
+                         'sampleSeeded', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidUserId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'email', 'displayName', 'scheduleMode', 'selectedWeekdays',
+                         'selectedMonthDays', 'monthlyTargetDays', 'dailyAmount',
+                         'sampleSeeded', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidUserId(userId);
+
+      match /paymentDays/{dayId} {
+        allow get: if isOwner(userId) && isValidDateId(dayId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidDateId(dayId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().dateIso == dayId &&
+                         incoming().keys().hasAll([
+                           'userId', 'dateIso', 'status', 'sample', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'dateIso', 'status', 'note', 'sample', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidPaymentDay(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidDateId(dayId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().dateIso == existing().dateIso &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidPaymentDay(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status', 'note', 'sample', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidDateId(dayId);
+      }
+    }
+  }
+}

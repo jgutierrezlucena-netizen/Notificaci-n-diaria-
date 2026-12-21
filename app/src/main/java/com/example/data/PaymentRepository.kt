@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -106,11 +107,41 @@ class PaymentRepository(
         }
     }
 
-    suspend fun seedSampleDataForCurrentMonth() {
+    suspend fun clearLocalOnly() = withContext(Dispatchers.IO) {
+        dao.deleteAll()
+    }
+
+    suspend fun replaceFromCloud(
+        remoteEntries: List<com.example.cloud.PaymentDayDoc>,
+        preserveReceipts: Boolean
+    ) = withContext(Dispatchers.IO) {
+        val existingByDate = if (preserveReceipts) {
+            dao.observeAll().first().associateBy { it.dateIso }
+        } else {
+            emptyMap()
+        }
+        val merged = remoteEntries.map { remote ->
+            val localReceipt = existingByDate[remote.dateIso]?.receiptPath
+            PaymentDayEntity(
+                dateIso = remote.dateIso,
+                status = remote.status,
+                receiptPath = localReceipt,
+                note = remote.note,
+                isSample = remote.sample,
+                updatedAt = remote.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+            )
+        }
+        dao.deleteAll()
+        if (merged.isNotEmpty()) {
+            dao.upsertAll(merged)
+        }
+    }
+
+    fun buildSampleEntriesForCurrentMonth(): List<PaymentDayEntity> {
         val today = DateUtils.today()
         val yearMonth = YearMonthKey(today.year, today.month)
         val lastPastDay = today.day - 1
-        if (lastPastDay <= 0) return
+        if (lastPastDay <= 0) return emptyList()
 
         val entries = mutableListOf<PaymentDayEntity>()
         for (day in 1..lastPastDay) {
@@ -135,6 +166,11 @@ class PaymentRepository(
                 )
             }
         }
+        return entries
+    }
+
+    suspend fun seedSampleDataForCurrentMonth() {
+        val entries = buildSampleEntriesForCurrentMonth()
         if (entries.isNotEmpty()) {
             dao.upsertAll(entries)
         }

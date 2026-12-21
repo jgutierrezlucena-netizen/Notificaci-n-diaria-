@@ -30,6 +30,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,8 +85,10 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.data.DateUtils
 import com.example.data.LockType
+import com.example.data.PaymentSchedule
 import com.example.security.BiometricStatus
 import com.example.ui.theme.NavyInk
+import com.example.ui.theme.PaidGreen
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.RoyalBlueDark
@@ -107,6 +113,7 @@ fun SettingsScreen(
     onTestReminder: () -> Unit,
     onMonthlyTargetDaysChange: (String) -> Unit,
     onDailyAmountChange: (String) -> Unit,
+    onScheduleChange: (PaymentSchedule) -> Unit,
     onSetLockCredential: (LockType, String, () -> Unit) -> Unit,
     onDisableLock: () -> Unit,
     onVerifyCurrentSecret: suspend (String) -> Boolean,
@@ -114,6 +121,7 @@ fun SettingsScreen(
     onAutoLockEnabledChange: (Boolean) -> Unit,
     onClearAllCalendar: () -> Unit,
     onCheckUpdates: () -> Unit,
+    onSignOut: () -> Unit,
     onBeforeLaunchExternal: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -122,9 +130,11 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val reminders = state.preferences.reminders
     val security = state.preferences.security
+    val schedule = state.preferences.paymentSchedule
 
     var showFirstTimePicker by remember { mutableStateOf(false) }
     var showSecondTimePicker by remember { mutableStateOf(false) }
+    var showMonthDaysPicker by remember { mutableStateOf(false) }
     var showClearAllDialog by remember { mutableStateOf(false) }
     var setupCredentialType by remember { mutableStateOf<LockType?>(null) }
     var showVerifyToDisable by remember { mutableStateOf(false) }
@@ -445,7 +455,16 @@ fun SettingsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // Payment days selector card
+            PaymentScheduleSettingsCard(
+                schedule = schedule,
+                onScheduleChange = onScheduleChange,
+                onOpenMonthDaysPicker = { showMonthDaysPicker = true }
+            )
+
+            Spacer(modifier = Modifier.height(24.dp))
 
             // Days to pay in month
             Text(
@@ -466,7 +485,11 @@ fun SettingsScreen(
                 },
                 placeholder = {
                     Text(
-                        text = stringResource(R.string.hint_days_in_month),
+                        text = if (schedule.isEveryDay) {
+                            stringResource(R.string.hint_days_in_month)
+                        } else {
+                            "Automático (${schedule.summarySpanish()})"
+                        },
                         color = SlateMuted
                     )
                 },
@@ -769,6 +792,104 @@ fun SettingsScreen(
                 }
             }
 
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // Account & Cloud Sync Card
+            Text(
+                text = stringResource(R.string.account_section_title),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = NavyInk
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = SurfaceCard
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = SurfacePill,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (state.isCloudSynced) Icons.Filled.CloudDone else Icons.Filled.CloudOff,
+                                    contentDescription = null,
+                                    tint = if (state.isCloudSynced) PaidGreen else SlateMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = state.userDisplayName?.takeIf { it.isNotBlank() } ?: "Cuenta de Google",
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                                color = NavyInk
+                            )
+                            if (!state.userEmail.isNullOrBlank()) {
+                                Text(
+                                    text = state.userEmail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SlateMuted
+                                )
+                            }
+                            Text(
+                                text = if (state.isCloudSynced) {
+                                    stringResource(R.string.account_synced_status)
+                                } else {
+                                    "Guardado localmente • esperando conexión"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (state.isCloudSynced) PaidGreen else SlateMuted
+                            )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onSignOut)
+                            .testTag("sign_out_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = SurfacePill
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = null,
+                                tint = NavyInk,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.account_sign_out),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NavyInk
+                            )
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(28.dp))
 
             // Destructive action matching Screenshot 1 bottom button
@@ -814,6 +935,17 @@ fun SettingsScreen(
             onConfirm = { h, m ->
                 onSecondTimeChange(h, m)
                 showSecondTimePicker = false
+            }
+        )
+    }
+
+    if (showMonthDaysPicker) {
+        PaymentMonthDaysDialog(
+            initialSelectedDays = schedule.selectedMonthDays,
+            onDismiss = { showMonthDaysPicker = false },
+            onConfirm = { selected ->
+                onScheduleChange(schedule.copy(selectedMonthDays = selected))
+                showMonthDaysPicker = false
             }
         )
     }

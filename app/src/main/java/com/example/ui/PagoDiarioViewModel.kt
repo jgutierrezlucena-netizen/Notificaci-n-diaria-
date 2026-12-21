@@ -1,9 +1,11 @@
 package com.example.ui
 
-import android.app.Application
+import android.content.Context
 import android.net.Uri
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import com.example.cloud.FirestoreSyncRepository
 import com.example.data.AppDatabase
 import com.example.data.AppPreferences
 import com.example.data.DateKey
@@ -11,12 +13,10 @@ import com.example.data.DateUtils
 import com.example.data.LockType
 import com.example.data.PaymentDayEntity
 import com.example.data.PaymentRepository
+import com.example.data.PaymentSchedule
 import com.example.data.PaymentStatus
-import com.example.data.ReminderSettings
-import com.example.data.SecuritySettings
 import com.example.data.UserPreferences
 import com.example.data.YearMonthKey
-import com.example.BuildConfig
 import com.example.notifications.ReminderScheduler
 import com.example.security.BiometricStatus
 import com.example.security.SecurityHelper
@@ -53,6 +53,9 @@ data class MainUiState(
     val isReady: Boolean = false,
     val isUnlocked: Boolean = true,
     val currentRoute: AppRoute = AppRoute.HOME,
+    val userEmail: String? = null,
+    val userDisplayName: String? = null,
+    val isCloudSynced: Boolean = true,
     val today: DateKey = DateUtils.today(),
     val displayedMonth: YearMonthKey = DateUtils.currentYearMonth(),
     val entriesByDate: Map<String, PaymentDayEntity> = emptyMap(),
@@ -71,8 +74,14 @@ data class MainUiState(
         get() = entriesByDate[today.toIsoString()]
 }
 
-class PagoDiarioViewModel(application: Application) : AndroidViewModel(application) {
-    private val appContext = application.applicationContext
+class PagoDiarioViewModel(
+    applicationContext: Context,
+    private val syncRepository: FirestoreSyncRepository,
+    private val userId: String,
+    private val userEmail: String?,
+    private val userDisplayName: String?
+) : ViewModel() {
+    private val appContext = applicationContext.applicationContext
     private val dao = AppDatabase.getInstance(appContext).paymentDao()
     private val repository = PaymentRepository(appContext, dao)
     private val preferencesStore = AppPreferences(appContext)
@@ -81,6 +90,7 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
     private val currentRoute = MutableStateFlow(AppRoute.HOME)
     private val isUnlocked = MutableStateFlow(true)
     private val isInitialized = MutableStateFlow(false)
+    private val isCloudSynced = MutableStateFlow(true)
     private val feedbackMessage = MutableStateFlow<String?>(null)
     private val biometricStatus = MutableStateFlow(SecurityHelper.checkBiometricStatus(appContext))
     private val confirmPopupDismissed = MutableStateFlow(false)
@@ -102,9 +112,19 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
             isInitialized,
             feedbackMessage,
             biometricStatus,
-            combine(confirmPopupDismissed, forceShowConfirmPopup) { dismissed, forced -> dismissed to forced }
-        ) { unlocked, ready, msg, bio, popupPair ->
-            InternalUiFlags(unlocked, ready, msg, bio, popupPair.first, popupPair.second)
+            combine(confirmPopupDismissed, forceShowConfirmPopup, isCloudSynced) { dismissed, forced, synced ->
+                Triple(dismissed, forced, synced)
+            }
+        ) { unlocked, ready, msg, bio, popupTriple ->
+            InternalUiFlags(
+                unlocked = unlocked,
+                ready = ready,
+                feedback = msg,
+                bioStatus = bio,
+                popupDismissed = popupTriple.first,
+                forcePopup = popupTriple.second,
+                cloudSynced = popupTriple.third
+            )
         },
         combine(
             availableUpdate,
@@ -128,8 +148,9 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
         val stats = computeStats(month, today, entriesMap, prefs)
         val unlockedNow = !prefs.security.isLockActive || flags.unlocked
         val todayUnmarked = entriesMap[today.toIsoString()] == null
+        val isScheduledToday = prefs.paymentSchedule.isPaymentDay(today)
         val showPopup = flags.ready && unlockedNow && route == AppRoute.HOME && (
-            flags.forcePopup || (prefs.reminders.popupPromptEnabled && !flags.popupDismissed && todayUnmarked)
+            flags.forcePopup || (prefs.reminders.popupPromptEnabled && !flags.popupDismissed && todayUnmarked && isScheduledToday)
         )
         val updateInfo = updateFlags.update
         val showDialog = flags.ready && unlockedNow && !showPopup &&
@@ -141,6 +162,9 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
             isReady = flags.ready,
             isUnlocked = unlockedNow,
             currentRoute = route,
+            userEmail = userEmail,
+            userDisplayName = userDisplayName,
+            isCloudSynced = flags.cloudSynced,
             today = today,
             displayedMonth = month,
             entriesByDate = entriesMap,
@@ -158,21 +182,73 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = MainUiState()
+        initialValue = MainUiState(
+            userEmail = userEmail,
+            userDisplayName = userDisplayName
+        )
     )
 
     init {
         viewModelScope.launch {
             val initialPrefs = preferencesStore.preferencesFlow.first()
-            if (!initialPrefs.hasSeededSample) {
-                repository.seedSampleDataForCurrentMonth()
-                preferencesStore.markSampleSeeded()
+            val isAccountSwitch = initialPrefs.lastSyncedUid != null && initialPrefs.lastSyncedUid != userId
+            if (isAccountSwitch) {
+                repository.clearLocalOnly()
             }
+            val localEntriesToMigrate = if (isAccountSwitch) {
+                emptyList()
+            } else {
+                repository.allEntriesFlow.first()
+            }
+            preferencesStore.setLastSyncedUid(userId)
+
             if (initialPrefs.security.isLockActive) {
                 isUnlocked.value = false
             }
             ReminderScheduler.applySettings(appContext, initialPrefs.reminders)
+
+            val initResult = syncRepository.ensureUserInitialized(
+                uid = userId,
+                email = userEmail,
+                displayName = userDisplayName,
+                localPrefs = initialPrefs,
+                localEntriesToMigrate = localEntriesToMigrate,
+                sampleEntries = repository.buildSampleEntriesForCurrentMonth()
+            )
+            initResult.onSuccess { profile ->
+                if (profile != null) {
+                    preferencesStore.setPaymentSchedule(profile.toPaymentSchedule())
+                    preferencesStore.setMonthlyTargetDays(profile.monthlyTargetDays)
+                    preferencesStore.setDailyAmount(profile.dailyAmount)
+                }
+                isCloudSynced.value = true
+            }.onFailure {
+                isCloudSynced.value = false
+            }
+            preferencesStore.markSampleSeeded()
             isInitialized.value = true
+
+            // Real-time cloud profile observer
+            launch {
+                syncRepository.observeUserProfile(userId).collect { profile ->
+                    if (profile != null) {
+                        preferencesStore.setPaymentSchedule(profile.toPaymentSchedule())
+                        preferencesStore.setMonthlyTargetDays(profile.monthlyTargetDays)
+                        preferencesStore.setDailyAmount(profile.dailyAmount)
+                    }
+                }
+            }
+
+            // Real-time cloud payment days observer (merges with local receipts)
+            launch {
+                syncRepository.observePaymentDays(userId).collect { remoteDays ->
+                    repository.replaceFromCloud(
+                        remoteEntries = remoteDays,
+                        preserveReceipts = !isAccountSwitch
+                    )
+                    isCloudSynced.value = true
+                }
+            }
         }
         checkForUpdates(manual = false)
     }
@@ -214,13 +290,22 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
         displayedMonth.update { it.plusMonths(delta) }
     }
 
-    fun jumpToTodayMonth() {
-        displayedMonth.value = DateUtils.currentYearMonth()
-    }
-
     fun markDay(dateKey: DateKey, status: PaymentStatus) {
         viewModelScope.launch {
-            repository.setStatus(dateKey.toIsoString(), status)
+            val iso = dateKey.toIsoString()
+            val existingNote = repository.getEntry(iso)?.note
+            repository.setStatus(iso, status)
+            syncRepository.upsertPaymentDay(
+                uid = userId,
+                dateIso = iso,
+                status = status,
+                note = existingNote,
+                sample = false
+            ).onFailure {
+                isCloudSynced.value = false
+            }.onSuccess {
+                isCloudSynced.value = true
+            }
         }
     }
 
@@ -244,20 +329,42 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
 
     fun clearDay(dateKey: DateKey) {
         viewModelScope.launch {
-            repository.clearDay(dateKey.toIsoString())
+            val iso = dateKey.toIsoString()
+            repository.clearDay(iso)
+            syncRepository.deletePaymentDay(userId, iso)
         }
     }
 
     fun updateDayNote(dateKey: DateKey, note: String) {
         viewModelScope.launch {
-            repository.updateNote(dateKey.toIsoString(), note)
+            val iso = dateKey.toIsoString()
+            val existing = repository.getEntry(iso)
+            val status = existing?.paymentStatus ?: PaymentStatus.PAID
+            repository.updateNote(iso, note)
+            syncRepository.upsertPaymentDay(
+                uid = userId,
+                dateIso = iso,
+                status = status,
+                note = note,
+                sample = false
+            )
         }
     }
 
     fun attachReceipt(dateKey: DateKey, uri: Uri) {
         viewModelScope.launch {
-            val savedPath = repository.saveReceiptFromUri(dateKey.toIsoString(), uri)
+            val iso = dateKey.toIsoString()
+            val existing = repository.getEntry(iso)
+            val savedPath = repository.saveReceiptFromUri(iso, uri)
             if (savedPath != null) {
+                val status = existing?.paymentStatus ?: PaymentStatus.PAID
+                syncRepository.upsertPaymentDay(
+                    uid = userId,
+                    dateIso = iso,
+                    status = status,
+                    note = existing?.note,
+                    sample = false
+                )
                 feedbackMessage.value = "Recibo guardado"
             } else {
                 feedbackMessage.value = "No se pudo guardar el recibo"
@@ -275,6 +382,7 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
     fun clearSampleEntries() {
         viewModelScope.launch {
             repository.deleteSampleEntries()
+            syncRepository.deleteSamplePaymentDays(userId)
             feedbackMessage.value = "Días de ejemplo borrados"
         }
     }
@@ -282,7 +390,21 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
     fun clearEntireCalendar() {
         viewModelScope.launch {
             repository.clearAll()
+            syncRepository.deleteAllPaymentDays(userId)
             feedbackMessage.value = "Calendario borrado"
+        }
+    }
+
+    fun updatePaymentSchedule(schedule: PaymentSchedule) {
+        viewModelScope.launch {
+            preferencesStore.setPaymentSchedule(schedule)
+            val snapshot = preferencesStore.getSnapshot()
+            syncRepository.updateScheduleAndQuota(
+                uid = userId,
+                schedule = schedule,
+                monthlyTargetDays = snapshot.monthlyTargetDays,
+                dailyAmount = snapshot.dailyAmount
+            )
         }
     }
 
@@ -354,14 +476,28 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
         val parsed = digits.toIntOrNull()?.takeIf { it in 1..31 }
         viewModelScope.launch {
             preferencesStore.setMonthlyTargetDays(parsed)
+            val snapshot = preferencesStore.getSnapshot()
+            syncRepository.updateScheduleAndQuota(
+                uid = userId,
+                schedule = snapshot.paymentSchedule,
+                monthlyTargetDays = parsed,
+                dailyAmount = snapshot.dailyAmount
+            )
         }
     }
 
     fun updateDailyAmount(rawText: String) {
         val digits = rawText.filter { it.isDigit() }
-        val parsed = digits.toLongOrNull()?.takeIf { it > 0L }
+        val parsed = digits.toLongOrNull()?.takeIf { it > 0L }?.coerceAtMost(1_000_000_000L)
         viewModelScope.launch {
             preferencesStore.setDailyAmount(parsed)
+            val snapshot = preferencesStore.getSnapshot()
+            syncRepository.updateScheduleAndQuota(
+                uid = userId,
+                schedule = snapshot.paymentSchedule,
+                monthlyTargetDays = snapshot.monthlyTargetDays,
+                dailyAmount = parsed
+            )
         }
     }
 
@@ -497,18 +633,27 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
         val paidInMonth = entriesMap.values.count {
             it.dateIso.startsWith(monthPrefix) && it.paymentStatus == PaymentStatus.PAID
         }
-        val daysToPay = prefs.monthlyTargetDays ?: month.daysInMonth()
+        val schedule = prefs.paymentSchedule
+        val daysToPay = prefs.monthlyTargetDays
+            ?: if (schedule.isEveryDay) month.daysInMonth() else schedule.scheduledDaysCountInMonth(month)
         val daysUnpaid = (daysToPay - paidInMonth).coerceAtLeast(0)
 
-        // Streak counting backwards from today (if paid) or yesterday (if today is unmarked/unpaid)
+        // Streak counting backwards across scheduled payment days (or every day when all selected)
         val todayPaid = entriesMap[today.toIsoString()]?.paymentStatus == PaymentStatus.PAID
         var cursor = if (todayPaid) today else DateUtils.addDays(today, -1)
         var streak = 0
-        while (true) {
+        var scanned = 0
+        while (scanned < 400) {
+            val isScheduled = schedule.isPaymentDay(cursor)
             val entry = entriesMap[cursor.toIsoString()]
             if (entry?.paymentStatus == PaymentStatus.PAID) {
                 streak++
                 cursor = DateUtils.addDays(cursor, -1)
+                scanned++
+            } else if (!isScheduled && entry == null) {
+                // Skip non-payment days when counting consecutive payment streak
+                cursor = DateUtils.addDays(cursor, -1)
+                scanned++
             } else {
                 break
             }
@@ -531,7 +676,8 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
         val feedback: String?,
         val bioStatus: BiometricStatus,
         val popupDismissed: Boolean,
-        val forcePopup: Boolean
+        val forcePopup: Boolean,
+        val cloudSynced: Boolean
     )
 
     private data class InternalUpdateFlags(

@@ -115,6 +115,26 @@ object DateUtils {
         )
     }
 
+    /** 1 = Monday .. 7 = Sunday */
+    fun isoWeekday(dateKey: DateKey): Int {
+        val cal = Calendar.getInstance().apply {
+            clear()
+            set(Calendar.YEAR, dateKey.year)
+            set(Calendar.MONTH, dateKey.month - 1)
+            set(Calendar.DAY_OF_MONTH, dateKey.day)
+        }
+        return when (cal.get(Calendar.DAY_OF_WEEK)) {
+            Calendar.MONDAY -> 1
+            Calendar.TUESDAY -> 2
+            Calendar.WEDNESDAY -> 3
+            Calendar.THURSDAY -> 4
+            Calendar.FRIDAY -> 5
+            Calendar.SATURDAY -> 6
+            Calendar.SUNDAY -> 7
+            else -> 1
+        }
+    }
+
     fun formatFullSpanishDate(dateKey: DateKey): String {
         val cal = Calendar.getInstance().apply {
             clear()

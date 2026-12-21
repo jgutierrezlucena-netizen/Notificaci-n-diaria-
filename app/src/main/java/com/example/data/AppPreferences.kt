@@ -49,8 +49,10 @@ data class UserPreferences(
     val reminders: ReminderSettings = ReminderSettings(),
     val monthlyTargetDays: Int? = null,
     val dailyAmount: Long? = null,
+    val paymentSchedule: PaymentSchedule = PaymentSchedule(),
     val hasSeededSample: Boolean = false,
-    val security: SecuritySettings = SecuritySettings()
+    val security: SecuritySettings = SecuritySettings(),
+    val lastSyncedUid: String? = null
 )
 
 class AppPreferences(private val context: Context) {
@@ -66,7 +68,11 @@ class AppPreferences(private val context: Context) {
         val POPUP_PROMPT_ENABLED = booleanPreferencesKey("popup_prompt_enabled")
         val MONTHLY_TARGET_DAYS = intPreferencesKey("monthly_target_days")
         val DAILY_AMOUNT = longPreferencesKey("daily_amount")
+        val SCHEDULE_MODE = stringPreferencesKey("schedule_mode")
+        val SELECTED_WEEKDAYS = stringPreferencesKey("selected_weekdays")
+        val SELECTED_MONTH_DAYS = stringPreferencesKey("selected_month_days")
         val HAS_SEEDED_SAMPLE = booleanPreferencesKey("has_seeded_sample")
+        val LAST_SYNCED_UID = stringPreferencesKey("last_synced_uid")
 
         val LOCK_TYPE = stringPreferencesKey("lock_type")
         val CREDENTIAL_HASH = stringPreferencesKey("credential_hash")
@@ -80,6 +86,20 @@ class AppPreferences(private val context: Context) {
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
         val lockTypeName = prefs[Keys.LOCK_TYPE] ?: LockType.NONE.name
         val lockType = runCatching { LockType.valueOf(lockTypeName) }.getOrDefault(LockType.NONE)
+        val scheduleModeName = prefs[Keys.SCHEDULE_MODE] ?: PaymentScheduleMode.WEEKDAYS.name
+        val scheduleMode = runCatching { PaymentScheduleMode.valueOf(scheduleModeName) }
+            .getOrDefault(PaymentScheduleMode.WEEKDAYS)
+        val selectedWeekdays = parseIntSet(
+            raw = prefs[Keys.SELECTED_WEEKDAYS],
+            validRange = 1..7,
+            default = PaymentSchedule.ALL_WEEKDAYS
+        )
+        val selectedMonthDays = parseIntSet(
+            raw = prefs[Keys.SELECTED_MONTH_DAYS],
+            validRange = 1..31,
+            default = PaymentSchedule.DEFAULT_MONTH_DAYS
+        )
+
         UserPreferences(
             reminders = ReminderSettings(
                 enabled = prefs[Keys.REMINDER_ENABLED] ?: true,
@@ -93,6 +113,11 @@ class AppPreferences(private val context: Context) {
             ),
             monthlyTargetDays = prefs[Keys.MONTHLY_TARGET_DAYS],
             dailyAmount = prefs[Keys.DAILY_AMOUNT],
+            paymentSchedule = PaymentSchedule(
+                mode = scheduleMode,
+                selectedWeekdays = selectedWeekdays,
+                selectedMonthDays = selectedMonthDays
+            ),
             hasSeededSample = prefs[Keys.HAS_SEEDED_SAMPLE] ?: false,
             security = SecuritySettings(
                 lockType = lockType,
@@ -102,7 +127,8 @@ class AppPreferences(private val context: Context) {
                 autoLockEnabled = prefs[Keys.AUTO_LOCK_ENABLED] ?: true,
                 failedAttempts = prefs[Keys.FAILED_ATTEMPTS] ?: 0,
                 lockoutUntilMillis = prefs[Keys.LOCKOUT_UNTIL] ?: 0L
-            )
+            ),
+            lastSyncedUid = prefs[Keys.LAST_SYNCED_UID]
         )
     }
 
@@ -148,7 +174,22 @@ class AppPreferences(private val context: Context) {
     suspend fun setDailyAmount(amount: Long?) {
         context.dataStore.edit {
             if (amount == null || amount <= 0L) it.remove(Keys.DAILY_AMOUNT)
-            else it[Keys.DAILY_AMOUNT] = amount
+            else it[Keys.DAILY_AMOUNT] = amount.coerceAtMost(1_000_000_000L)
+        }
+    }
+
+    suspend fun setPaymentSchedule(schedule: PaymentSchedule) {
+        context.dataStore.edit {
+            it[Keys.SCHEDULE_MODE] = schedule.mode.name
+            it[Keys.SELECTED_WEEKDAYS] = schedule.selectedWeekdays.sorted().joinToString(",")
+            it[Keys.SELECTED_MONTH_DAYS] = schedule.selectedMonthDays.sorted().joinToString(",")
+        }
+    }
+
+    suspend fun setLastSyncedUid(uid: String?) {
+        context.dataStore.edit {
+            if (uid.isNullOrEmpty()) it.remove(Keys.LAST_SYNCED_UID)
+            else it[Keys.LAST_SYNCED_UID] = uid
         }
     }
 
@@ -201,5 +242,14 @@ class AppPreferences(private val context: Context) {
             it[Keys.FAILED_ATTEMPTS] = 0
             it[Keys.LOCKOUT_UNTIL] = 0L
         }
+    }
+
+    private fun parseIntSet(raw: String?, validRange: IntRange, default: Set<Int>): Set<Int> {
+        if (raw == null) return default
+        if (raw.isBlank()) return emptySet()
+        return raw.split(",")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in validRange }
+            .toSet()
     }
 }

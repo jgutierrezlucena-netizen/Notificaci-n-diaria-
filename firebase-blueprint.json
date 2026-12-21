@@ -1,0 +1,127 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile, payment schedule configuration, and monthly quota settings.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address from Google Sign-In."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name from Google Sign-In."
+        },
+        "scheduleMode": {
+          "type": "string",
+          "enum": ["WEEKDAYS", "MONTH_DAYS"],
+          "description": "Whether payment days follow selected weekdays or specific month days."
+        },
+        "selectedWeekdays": {
+          "type": "array",
+          "description": "Selected ISO weekday numbers (1=Monday .. 7=Sunday)."
+        },
+        "selectedMonthDays": {
+          "type": "array",
+          "description": "Selected calendar day numbers (1..31)."
+        },
+        "monthlyTargetDays": {
+          "type": "integer",
+          "description": "Optional manual override for days to pay in a month (1..31)."
+        },
+        "dailyAmount": {
+          "type": "integer",
+          "description": "Optional daily payment quota amount."
+        },
+        "sampleSeeded": {
+          "type": "boolean",
+          "description": "Whether initial sample days have been seeded for this account."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "scheduleMode",
+        "selectedWeekdays",
+        "selectedMonthDays",
+        "sampleSeeded",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentDay": {
+      "title": "PaymentDay",
+      "description": "Daily payment confirmation status and optional note for a specific calendar date.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "dateIso": {
+          "type": "string",
+          "description": "ISO calendar date yyyy-MM-dd matching the document ID."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PAID", "UNPAID"],
+          "description": "Payment confirmation status for the day."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional payment note."
+        },
+        "sample": {
+          "type": "boolean",
+          "description": "True if this entry was auto-seeded as sample history."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "dateIso",
+        "status",
+        "sample",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Stores each authenticated user's profile, selected payment days schedule, and quota preferences."
+    },
+    "/users/{userId}/paymentDays/{dayId}": {
+      "schema": {
+        "$ref": "#/entities/PaymentDay"
+      },
+      "description": "Stores each authenticated user's daily payment status records keyed by yyyy-MM-dd."
+    }
+  }
+}
