@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,10 +81,13 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -89,6 +95,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -115,9 +122,14 @@ suspend fun signOutGoogle(context: Context) {
     }
 }
 
-private suspend fun attemptAutoSignIn(context: Context): Boolean {
+private suspend fun attemptAutoSignIn(
+    context: Context,
+    credentialManager: CredentialManager
+): Boolean {
+    if (Firebase.auth.currentUser != null) return true
     val activity = context.findActivity() ?: return false
-    val serverClientId = context.getString(R.string.default_web_client_id)
+    val serverClientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrNull()
+        ?: return false
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
         .setServerClientId(serverClientId)
@@ -129,7 +141,9 @@ private suspend fun attemptAutoSignIn(context: Context): Boolean {
         .build()
 
     return try {
-        val result = CredentialManager.create(context).getCredential(activity, request)
+        val result = withTimeoutOrNull(4_000L) {
+            credentialManager.getCredential(activity, request)
+        } ?: return false
         val credential = result.credential
         if (credential is CustomCredential &&
             credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -147,15 +161,50 @@ private suspend fun attemptAutoSignIn(context: Context): Boolean {
     } catch (_: NoCredentialException) {
         false
     } catch (e: GetCredentialException) {
-        Log.w("Auth", "Silent Google sign-in skipped", e)
+        Log.w("Auth", "Silent Google sign-in skipped: ${e.message}", e)
         false
     } catch (e: Exception) {
-        Log.w("Auth", "Silent Google sign-in error", e)
+        Log.w("Auth", "Silent Google sign-in error: ${e.message}", e)
         false
     }
 }
 
-private suspend fun signInWithGoogleButton(activity: Activity): Result<Unit> {
+private suspend fun signInWithFirebaseGoogleWebOAuth(activity: Activity): Result<Unit> {
+    return try {
+        val pendingTask = Firebase.auth.pendingAuthResult
+        if (pendingTask != null) {
+            pendingTask.await()
+            return Result.success(Unit)
+        }
+        val provider = OAuthProvider.newBuilder("google.com")
+            .addCustomParameter("prompt", "select_account")
+            .build()
+        Firebase.auth.startActivityForSignInWithProvider(activity, provider).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: FirebaseAuthException) {
+        Log.e("Auth", "Firebase Google OAuth failed [${e.errorCode}]: ${e.message}", e)
+        Result.failure(
+            IllegalStateException(
+                "No se pudo completar el inicio de sesión con Google (${e.errorCode}). Verifica tu conexión e inténtalo nuevamente."
+            )
+        )
+    } catch (e: Exception) {
+        Log.e("Auth", "Firebase Google OAuth failed: ${e.message}", e)
+        Result.failure(
+            IllegalStateException(
+                "No se pudo abrir el inicio de sesión con Google en el navegador. Verifica que tengas conexión e inténtalo nuevamente."
+            )
+        )
+    }
+}
+
+private suspend fun signInWithGoogleButton(
+    activity: Activity,
+    credentialManager: CredentialManager
+): Result<Unit> {
+    val startMs = SystemClock.elapsedRealtime()
     return try {
         val serverClientId = activity.getString(R.string.default_web_client_id)
         val signInOption = GetSignInWithGoogleOption.Builder(serverClientId).build()
@@ -163,7 +212,7 @@ private suspend fun signInWithGoogleButton(activity: Activity): Result<Unit> {
             .addCredentialOption(signInOption)
             .build()
 
-        val result = CredentialManager.create(activity).getCredential(activity, request)
+        val result = credentialManager.getCredential(activity, request)
         val credential = result.credential
         if (credential is CustomCredential &&
             credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -174,31 +223,45 @@ private suspend fun signInWithGoogleButton(activity: Activity): Result<Unit> {
             ).await()
             Result.success(Unit)
         } else {
-            Result.failure(IllegalStateException("Tipo de credencial no compatible"))
+            signInWithFirebaseGoogleWebOAuth(activity)
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: GetCredentialCancellationException) {
-        Log.w("Auth", "Sign-in cancelled by user", e)
-        Result.success(Unit)
+        val elapsedMs = SystemClock.elapsedRealtime() - startMs
+        Log.w("Auth", "Google Sign-In cancelled or dismissed after ${elapsedMs}ms: ${e.message}", e)
+        // If Credential Manager aborted immediately before a user could interact (e.g., OEM block or APK SHA-1 mismatch),
+        // seamlessly fall back to Firebase Auth's Google web OAuth flow.
+        if (elapsedMs < 650L) {
+            signInWithFirebaseGoogleWebOAuth(activity)
+        } else {
+            Result.failure(
+                IllegalStateException("Inicio con Google cancelado. Puedes reintentar o usar el botón de navegador.")
+            )
+        }
     } catch (e: GetCredentialException) {
-        Log.e("Auth", "Google sign-in failed", e)
-        Result.failure(IllegalStateException("No se pudo iniciar sesión con Google. Revisa tu conexión e inténtalo de nuevo."))
+        Log.w("Auth", "Credential Manager unavailable/failed (${e.type}), falling back to web OAuth: ${e.message}", e)
+        signInWithFirebaseGoogleWebOAuth(activity)
     } catch (e: Exception) {
-        Log.e("Auth", "Unexpected Google sign-in error", e)
-        Result.failure(IllegalStateException("Ocurrió un error al iniciar sesión. Inténtalo nuevamente."))
+        Log.e("Auth", "Unexpected Google sign-in error, falling back to web OAuth", e)
+        signInWithFirebaseGoogleWebOAuth(activity)
     }
 }
 
 @Composable
 fun AuthScreen() {
     val context = LocalContext.current
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     val scope = rememberCoroutineScope()
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var autoSignInJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
-        attemptAutoSignIn(context)
+        val job = launch {
+            attemptAutoSignIn(context, credentialManager)
+        }
+        autoSignInJob = job
     }
 
     Column(
@@ -311,10 +374,11 @@ fun AuthScreen() {
                         errorMessage = "No se pudo iniciar sesión en esta pantalla."
                         return@Button
                     }
+                    autoSignInJob?.cancel()
                     errorMessage = null
                     isSigningIn = true
                     scope.launch {
-                        val result = signInWithGoogleButton(activity)
+                        val result = signInWithGoogleButton(activity, credentialManager)
                         isSigningIn = false
                         result.onFailure { err ->
                             errorMessage = err.message ?: "Error al iniciar sesión con Google."
@@ -359,6 +423,45 @@ fun AuthScreen() {
                         fontSize = 17.sp
                     )
                 }
+            }
+
+            TextButton(
+                onClick = {
+                    val activity = context.findActivity()
+                    if (activity == null) {
+                        errorMessage = "No se pudo iniciar sesión en esta pantalla."
+                        return@TextButton
+                    }
+                    autoSignInJob?.cancel()
+                    errorMessage = null
+                    isSigningIn = true
+                    scope.launch {
+                        val result = signInWithFirebaseGoogleWebOAuth(activity)
+                        isSigningIn = false
+                        result.onFailure { err ->
+                            errorMessage = err.message ?: "Error al iniciar sesión en el navegador."
+                        }
+                    }
+                },
+                enabled = !isSigningIn,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("google_browser_sign_in_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.OpenInBrowser,
+                    contentDescription = null,
+                    tint = RoyalBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.auth_google_browser_fallback),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = RoyalBlue
+                )
             }
 
             Text(

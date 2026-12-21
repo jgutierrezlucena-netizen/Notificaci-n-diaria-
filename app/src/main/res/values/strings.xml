@@ -65,6 +65,7 @@
     <string name="auth_feature_security_title">PIN y huella dactilar</string>
     <string name="auth_feature_security_desc">Protege tu acceso diario con bloqueo local adicional.</string>
     <string name="auth_google_button">Continuar con Google</string>
+    <string name="auth_google_browser_fallback">¿No abre Google? Iniciar por navegador</string>
     <string name="auth_signing_in">Iniciando sesión…</string>
     <string name="auth_google_note">La recuperación de cuenta y verificación se gestionan de forma segura con Google.</string>
     <string name="account_section_title">Cuenta y sincronización</string>
