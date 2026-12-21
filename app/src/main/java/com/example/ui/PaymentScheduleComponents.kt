@@ -390,3 +390,49 @@ fun PaymentMonthDaysDialog(
         }
     )
 }
+
+@Composable
+fun PaymentScheduleQuickDialog(
+    schedule: PaymentSchedule,
+    onScheduleChange: (PaymentSchedule) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var showMonthDaysPicker by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Seleccionar días de pago",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            PaymentScheduleSettingsCard(
+                schedule = schedule,
+                onScheduleChange = onScheduleChange,
+                onOpenMonthDaysPicker = { showMonthDaysPicker = true }
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue),
+                modifier = Modifier.testTag("close_quick_schedule_dialog")
+            ) {
+                Text("Listo")
+            }
+        }
+    )
+
+    if (showMonthDaysPicker) {
+        PaymentMonthDaysDialog(
+            initialSelectedDays = schedule.selectedMonthDays,
+            onDismiss = { showMonthDaysPicker = false },
+            onConfirm = { selected ->
+                onScheduleChange(schedule.copy(selectedMonthDays = selected))
+                showMonthDaysPicker = false
+            }
+        )
+    }
+}

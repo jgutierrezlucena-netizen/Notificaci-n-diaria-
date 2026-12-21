@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -104,36 +103,6 @@ class PaymentRepository(
         dao.deleteAll()
         receiptsDir.listFiles()?.forEach { file ->
             if (file.isFile) file.delete()
-        }
-    }
-
-    suspend fun clearLocalOnly() = withContext(Dispatchers.IO) {
-        dao.deleteAll()
-    }
-
-    suspend fun replaceFromCloud(
-        remoteEntries: List<com.example.cloud.PaymentDayDoc>,
-        preserveReceipts: Boolean
-    ) = withContext(Dispatchers.IO) {
-        val existingByDate = if (preserveReceipts) {
-            dao.observeAll().first().associateBy { it.dateIso }
-        } else {
-            emptyMap()
-        }
-        val merged = remoteEntries.map { remote ->
-            val localReceipt = existingByDate[remote.dateIso]?.receiptPath
-            PaymentDayEntity(
-                dateIso = remote.dateIso,
-                status = remote.status,
-                receiptPath = localReceipt,
-                note = remote.note,
-                isSample = remote.sample,
-                updatedAt = remote.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
-            )
-        }
-        dao.deleteAll()
-        if (merged.isNotEmpty()) {
-            dao.upsertAll(merged)
         }
     }
 

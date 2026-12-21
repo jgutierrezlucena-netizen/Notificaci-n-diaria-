@@ -53,6 +53,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -101,6 +102,7 @@ fun HomeScreen(
     onAttachReceipt: (DateKey, android.net.Uri) -> Unit,
     onRemoveReceipt: (DateKey) -> Unit,
     onChangeMonth: (Int) -> Unit,
+    onScheduleChange: (PaymentSchedule) -> Unit,
     onClearSample: () -> Unit,
     onOpenSettings: () -> Unit,
     onLockNow: () -> Unit,
@@ -111,6 +113,7 @@ fun HomeScreen(
     var selectedDate by remember { mutableStateOf<DateKey?>(null) }
     var receiptTargetDate by remember { mutableStateOf<DateKey?>(null) }
     var previewReceiptDate by remember { mutableStateOf<DateKey?>(null) }
+    var showScheduleDialog by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -407,35 +410,34 @@ fun HomeScreen(
             }
 
             val schedule = state.preferences.paymentSchedule
-            if (!schedule.isEveryDay) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable(onClick = onOpenSettings)
-                        .testTag("home_schedule_pill"),
-                    shape = RoundedCornerShape(20.dp),
-                    color = SurfaceCard
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable { showScheduleDialog = true }
+                    .testTag("home_schedule_pill"),
+                shape = RoundedCornerShape(20.dp),
+                color = SurfaceCard
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(RoyalBlue, CircleShape)
-                        )
-                        Text(
-                            text = "Días de pago: ${schedule.summarySpanish()}",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
-                            ),
-                            color = RoyalBlue
-                        )
-                    }
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .background(RoyalBlue, CircleShape)
+                    )
+                    Text(
+                        text = "Días de pago: ${schedule.summarySpanish()}",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        ),
+                        color = RoyalBlue
+                    )
                 }
             }
 
@@ -616,6 +618,14 @@ fun HomeScreen(
         } else {
             previewReceiptDate = null
         }
+    }
+
+    if (showScheduleDialog) {
+        PaymentScheduleQuickDialog(
+            schedule = state.preferences.paymentSchedule,
+            onScheduleChange = onScheduleChange,
+            onDismiss = { showScheduleDialog = false }
+        )
     }
 }
 
