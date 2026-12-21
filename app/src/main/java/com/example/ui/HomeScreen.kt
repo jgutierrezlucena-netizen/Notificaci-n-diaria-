@@ -103,7 +103,9 @@ fun HomeScreen(
     onClearSample: () -> Unit,
     onOpenSettings: () -> Unit,
     onLockNow: () -> Unit,
-    onBeforeLaunchExternalPicker: () -> Unit
+    onBeforeLaunchExternalPicker: () -> Unit,
+    onUpdateClick: (String) -> Unit,
+    onDismissUpdateBanner: () -> Unit
 ) {
     var selectedDate by remember { mutableStateOf<DateKey?>(null) }
     var receiptTargetDate by remember { mutableStateOf<DateKey?>(null) }
@@ -344,7 +346,7 @@ fun HomeScreen(
             }
         }
 
-        // Body section: Calendar + Stats + Sample Banner
+        // Body section: Update Banner + Calendar + Stats + Sample Banner
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -353,6 +355,16 @@ fun HomeScreen(
                 .padding(horizontal = 20.dp)
                 .padding(top = 20.dp, bottom = 28.dp)
         ) {
+            val updateInfo = state.availableUpdate
+            if (state.showUpdateBanner && updateInfo != null) {
+                UpdateAvailableBanner(
+                    update = updateInfo,
+                    onUpdateClick = { onUpdateClick(updateInfo.downloadUrl) },
+                    onDismissClick = onDismissUpdateBanner
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
             // Month navigation header
             Row(
                 modifier = Modifier.fillMaxWidth(),

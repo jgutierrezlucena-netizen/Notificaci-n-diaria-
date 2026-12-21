@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.Pin
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.LockOpen
@@ -76,6 +77,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.DateUtils
 import com.example.data.LockType
@@ -111,6 +113,7 @@ fun SettingsScreen(
     onBiometricEnabledChange: (Boolean) -> Unit,
     onAutoLockEnabledChange: (Boolean) -> Unit,
     onClearAllCalendar: () -> Unit,
+    onCheckUpdates: () -> Unit,
     onBeforeLaunchExternal: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -714,7 +717,59 @@ fun SettingsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(30.dp))
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // App Version & Manual Update Check Card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = SurfaceCard
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SystemUpdate,
+                        contentDescription = null,
+                        tint = RoyalBlue,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.update_check_title),
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                            color = NavyInk
+                        )
+                        Text(
+                            text = "Versión actual: v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SlateMuted
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        onClick = onCheckUpdates,
+                        enabled = !state.isCheckingUpdate,
+                        modifier = Modifier.testTag("check_updates_button")
+                    ) {
+                        Text(
+                            text = if (state.isCheckingUpdate) {
+                                stringResource(R.string.update_checking)
+                            } else {
+                                "Verificar"
+                            },
+                            color = RoyalBlue,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(28.dp))
 
             // Destructive action matching Screenshot 1 bottom button
             Box(

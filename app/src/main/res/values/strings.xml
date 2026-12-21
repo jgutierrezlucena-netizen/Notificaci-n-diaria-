@@ -48,4 +48,13 @@
     <string name="cd_backspace">Borrar dígito</string>
     <string name="cd_toggle_password">Mostrar u ocultar contraseña</string>
     <string name="cd_receipt_preview">Vista previa del recibo</string>
+    <string name="update_title">Actualización disponible</string>
+    <string name="update_subtitle">Hay una nueva versión lista para descargar en GitHub.</string>
+    <string name="update_action">Actualizar</string>
+    <string name="update_later">Más tarde</string>
+    <string name="update_check_title">Buscar actualizaciones</string>
+    <string name="update_checking">Buscando…</string>
+    <string name="update_up_to_date">Ya tienes la última versión</string>
+    <string name="update_check_error">No se pudo verificar si hay actualizaciones</string>
+    <string name="cd_dismiss_update">Cerrar aviso de actualización</string>
 </resources>

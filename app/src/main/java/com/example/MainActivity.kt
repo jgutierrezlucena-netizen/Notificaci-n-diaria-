@@ -35,6 +35,8 @@ import com.example.ui.HomeScreen
 import com.example.ui.LockScreen
 import com.example.ui.PagoDiarioViewModel
 import com.example.ui.SettingsScreen
+import com.example.ui.UpdateAvailableDialog
+import com.example.ui.openExternalUpdateUrl
 import com.example.ui.theme.PagoDiarioTheme
 import com.example.ui.theme.RoyalBlue
 import com.example.data.PaymentStatus
@@ -120,7 +122,12 @@ class MainActivity : FragmentActivity() {
                                     onClearSample = viewModel::clearSampleEntries,
                                     onOpenSettings = { viewModel.navigateTo(AppRoute.SETTINGS) },
                                     onLockNow = viewModel::lockNow,
-                                    onBeforeLaunchExternalPicker = viewModel::suppressNextAutoLock
+                                    onBeforeLaunchExternalPicker = viewModel::suppressNextAutoLock,
+                                    onUpdateClick = { url ->
+                                        viewModel.suppressNextAutoLock()
+                                        openExternalUpdateUrl(this@MainActivity, url)
+                                    },
+                                    onDismissUpdateBanner = viewModel::dismissUpdateBanner
                                 )
 
                                 AppRoute.SETTINGS -> SettingsScreen(
@@ -141,6 +148,7 @@ class MainActivity : FragmentActivity() {
                                     onBiometricEnabledChange = viewModel::setBiometricEnabled,
                                     onAutoLockEnabledChange = viewModel::setAutoLockEnabled,
                                     onClearAllCalendar = viewModel::clearEntireCalendar,
+                                    onCheckUpdates = { viewModel.checkForUpdates(manual = true) },
                                     onBeforeLaunchExternal = viewModel::suppressNextAutoLock
                                 )
                             }
@@ -154,6 +162,19 @@ class MainActivity : FragmentActivity() {
                                 onConfirmUnpaid = { viewModel.markToday(PaymentStatus.UNPAID) },
                                 onDismiss = viewModel::dismissConfirmPopup
                             )
+                        } else {
+                            val updateInfo = state.availableUpdate
+                            if (state.showUpdateDialog && updateInfo != null) {
+                                UpdateAvailableDialog(
+                                    update = updateInfo,
+                                    onUpdateClick = {
+                                        viewModel.suppressNextAutoLock()
+                                        openExternalUpdateUrl(this@MainActivity, updateInfo.downloadUrl)
+                                        viewModel.dismissUpdateDialog()
+                                    },
+                                    onDismiss = viewModel::dismissUpdateDialog
+                                )
+                            }
                         }
                     }
 

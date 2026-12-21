@@ -16,9 +16,13 @@ import com.example.data.ReminderSettings
 import com.example.data.SecuritySettings
 import com.example.data.UserPreferences
 import com.example.data.YearMonthKey
+import com.example.BuildConfig
 import com.example.notifications.ReminderScheduler
 import com.example.security.BiometricStatus
 import com.example.security.SecurityHelper
+import com.example.update.UpdateCheckResult
+import com.example.update.UpdateChecker
+import com.example.update.UpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -57,7 +61,11 @@ data class MainUiState(
     val preferences: UserPreferences = UserPreferences(),
     val biometricStatus: BiometricStatus = BiometricStatus.UNAVAILABLE,
     val feedbackMessage: String? = null,
-    val shouldShowConfirmPopup: Boolean = false
+    val shouldShowConfirmPopup: Boolean = false,
+    val availableUpdate: UpdateInfo? = null,
+    val showUpdateBanner: Boolean = false,
+    val showUpdateDialog: Boolean = false,
+    val isCheckingUpdate: Boolean = false
 ) {
     val todayEntry: PaymentDayEntity?
         get() = entriesByDate[today.toIsoString()]
@@ -77,6 +85,10 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
     private val biometricStatus = MutableStateFlow(SecurityHelper.checkBiometricStatus(appContext))
     private val confirmPopupDismissed = MutableStateFlow(false)
     private val forceShowConfirmPopup = MutableStateFlow(false)
+    private val availableUpdate = MutableStateFlow<UpdateInfo?>(null)
+    private val updateBannerDismissed = MutableStateFlow(false)
+    private val updateDialogDismissed = MutableStateFlow(false)
+    private val isCheckingUpdate = MutableStateFlow(false)
 
     private var suppressAutoLockOnce = false
 
@@ -93,8 +105,24 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
             combine(confirmPopupDismissed, forceShowConfirmPopup) { dismissed, forced -> dismissed to forced }
         ) { unlocked, ready, msg, bio, popupPair ->
             InternalUiFlags(unlocked, ready, msg, bio, popupPair.first, popupPair.second)
+        },
+        combine(
+            availableUpdate,
+            updateBannerDismissed,
+            updateDialogDismissed,
+            isCheckingUpdate
+        ) { update, bannerDismissed, dialogDismissed, checking ->
+            InternalUpdateFlags(update, bannerDismissed, dialogDismissed, checking)
         }
-    ) { entries, prefs, month, route, flags ->
+    ) { flows ->
+        @Suppress("UNCHECKED_CAST")
+        val entries = flows[0] as List<PaymentDayEntity>
+        val prefs = flows[1] as UserPreferences
+        val month = flows[2] as YearMonthKey
+        val route = flows[3] as AppRoute
+        val flags = flows[4] as InternalUiFlags
+        val updateFlags = flows[5] as InternalUpdateFlags
+
         val today = DateUtils.today()
         val entriesMap = entries.associateBy { it.dateIso }
         val stats = computeStats(month, today, entriesMap, prefs)
@@ -103,6 +131,12 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
         val showPopup = flags.ready && unlockedNow && route == AppRoute.HOME && (
             flags.forcePopup || (prefs.reminders.popupPromptEnabled && !flags.popupDismissed && todayUnmarked)
         )
+        val updateInfo = updateFlags.update
+        val showDialog = flags.ready && unlockedNow && !showPopup &&
+            updateInfo != null && !updateFlags.dialogDismissed
+        val showBanner = flags.ready && unlockedNow &&
+            updateInfo != null && !updateFlags.bannerDismissed
+
         MainUiState(
             isReady = flags.ready,
             isUnlocked = unlockedNow,
@@ -115,7 +149,11 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
             preferences = prefs,
             biometricStatus = flags.bioStatus,
             feedbackMessage = flags.feedback,
-            shouldShowConfirmPopup = showPopup
+            shouldShowConfirmPopup = showPopup,
+            availableUpdate = updateInfo,
+            showUpdateBanner = showBanner,
+            showUpdateDialog = showDialog,
+            isCheckingUpdate = updateFlags.checking
         )
     }.stateIn(
         scope = viewModelScope,
@@ -136,6 +174,7 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
             ReminderScheduler.applySettings(appContext, initialPrefs.reminders)
             isInitialized.value = true
         }
+        checkForUpdates(manual = false)
     }
 
     fun refreshBiometricStatus() {
@@ -407,6 +446,43 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun checkForUpdates(manual: Boolean = true) {
+        if (isCheckingUpdate.value) return
+        viewModelScope.launch {
+            if (manual) isCheckingUpdate.value = true
+            try {
+                when (val result = UpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME)) {
+                    is UpdateCheckResult.Available -> {
+                        availableUpdate.value = result.info
+                        updateBannerDismissed.value = false
+                        updateDialogDismissed.value = false
+                    }
+                    UpdateCheckResult.UpToDate -> {
+                        availableUpdate.value = null
+                        if (manual) {
+                            feedbackMessage.value = "Ya tienes la última versión (${BuildConfig.VERSION_NAME})"
+                        }
+                    }
+                    UpdateCheckResult.Error -> {
+                        if (manual) {
+                            feedbackMessage.value = "No se pudo verificar si hay actualizaciones"
+                        }
+                    }
+                }
+            } finally {
+                isCheckingUpdate.value = false
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        updateBannerDismissed.value = true
+    }
+
+    fun dismissUpdateDialog() {
+        updateDialogDismissed.value = true
+    }
+
     fun consumeFeedback() {
         feedbackMessage.value = null
     }
@@ -456,6 +532,13 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
         val bioStatus: BiometricStatus,
         val popupDismissed: Boolean,
         val forcePopup: Boolean
+    )
+
+    private data class InternalUpdateFlags(
+        val update: UpdateInfo?,
+        val bannerDismissed: Boolean,
+        val dialogDismissed: Boolean,
+        val checking: Boolean
     )
 
     companion object {
