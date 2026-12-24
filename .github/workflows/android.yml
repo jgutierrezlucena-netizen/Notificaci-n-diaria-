@@ -23,6 +23,19 @@ jobs:
       - name: Dar permisos a gradlew
         run: chmod +x ./gradlew
 
+      - name: Actualizar versionCode y versionName automáticamente
+        run: |
+          VERSION_CODE=$((10 + ${{ github.run_number }}))
+          VERSION_NAME="1.0.$VERSION_CODE"
+          echo "Usando versionCode=$VERSION_CODE y versionName=$VERSION_NAME"
+          if [ -f app/build.gradle.kts ]; then
+            sed -i -E "s/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = $VERSION_CODE/" app/build.gradle.kts
+            sed -i -E "s/versionName[[:space:]]*=[[:space:]]*\"[^\"]+\"/versionName = \"$VERSION_NAME\"/" app/build.gradle.kts
+          elif [ -f app/build.gradle ]; then
+            sed -i -E "s/versionCode[[:space:]]+[0-9]+/versionCode $VERSION_CODE/" app/build.gradle
+            sed -i -E "s/versionName[[:space:]]+\"[^\"]+\"/versionName \"$VERSION_NAME\"/" app/build.gradle
+          fi
+
       - name: Crear app/google-services.json
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
