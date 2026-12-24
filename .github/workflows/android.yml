@@ -36,29 +36,28 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > my-upload-key.jks
 
-      - name: Compilar APK Release
-        run: ./gradlew clean assembleRelease --stacktrace
-
-      - name: Alinear y firmar APK
+      - name: Compilar y firmar APK Release
         env:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          ./gradlew clean assembleRelease \
+            -Pandroid.injected.signing.store.file="$PWD/my-upload-key.jks" \
+            -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
+            --stacktrace
+
+      - name: Verificar firma y preparar APK
         run: |
           APK_IN=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           if [ -z "$APK_IN" ]; then
             echo "No se encontró el APK en app/build/outputs/apk/release"
             exit 1
           fi
+          cp "$APK_IN" PagoDiario-signed.apk
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-          "$BUILD_TOOLS/zipalign" -p -f 4 "$APK_IN" app-release-aligned.apk
-          "$BUILD_TOOLS/apksigner" sign \
-            --ks my-upload-key.jks \
-            --ks-key-alias "$KEY_ALIAS" \
-            --ks-pass "pass:$KEYSTORE_PASSWORD" \
-            --key-pass "pass:$KEY_PASSWORD" \
-            --out PagoDiario-signed.apk \
-            app-release-aligned.apk
           "$BUILD_TOOLS/apksigner" verify PagoDiario-signed.apk
 
       - name: Subir APK firmado
