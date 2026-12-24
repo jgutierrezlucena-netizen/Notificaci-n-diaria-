@@ -53,7 +53,8 @@ class MainActivity : FragmentActivity() {
         )
 
         if (intent?.getBooleanExtra(ReminderScheduler.EXTRA_SHOW_CONFIRM_POPUP, false) == true) {
-            viewModel.requestConfirmPopup()
+            val targetIso = intent.getStringExtra(ReminderScheduler.EXTRA_TARGET_DATE_ISO)
+            viewModel.requestConfirmPopup(targetIso)
         }
 
         lifecycle.addObserver(
@@ -61,7 +62,7 @@ class MainActivity : FragmentActivity() {
                 if (event == Lifecycle.Event.ON_STOP) {
                     viewModel.onAppBackgrounded()
                 } else if (event == Lifecycle.Event.ON_RESUME) {
-                    viewModel.refreshBiometricStatus()
+                    viewModel.refreshSystemStatuses()
                 }
             }
         )
@@ -124,6 +125,7 @@ class MainActivity : FragmentActivity() {
                                     onClearSample = viewModel::clearSampleEntries,
                                     onOpenSettings = { viewModel.navigateTo(AppRoute.SETTINGS) },
                                     onLockNow = viewModel::lockNow,
+                                    onRefreshPermissions = viewModel::refreshSystemStatuses,
                                     onBeforeLaunchExternalPicker = viewModel::suppressNextAutoLock,
                                     onUpdateClick = { url ->
                                         viewModel.suppressNextAutoLock()
@@ -157,12 +159,14 @@ class MainActivity : FragmentActivity() {
                             }
                         }
 
-                        if (state.shouldShowConfirmPopup) {
+                        val popupDate = state.popupTargetDate
+                        if (popupDate != null) {
                             ConfirmTodayPopupDialog(
-                                today = state.today,
+                                targetDate = popupDate,
+                                isYesterday = popupDate < state.today,
                                 dailyAmount = state.preferences.dailyAmount,
-                                onConfirmPaid = { viewModel.markToday(PaymentStatus.PAID) },
-                                onConfirmUnpaid = { viewModel.markToday(PaymentStatus.UNPAID) },
+                                onConfirmPaid = { viewModel.markPopupDay(popupDate, PaymentStatus.PAID) },
+                                onConfirmUnpaid = { viewModel.markPopupDay(popupDate, PaymentStatus.UNPAID) },
                                 onDismiss = viewModel::dismissConfirmPopup
                             )
                         } else {
@@ -203,7 +207,8 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra(ReminderScheduler.EXTRA_SHOW_CONFIRM_POPUP, false)) {
-            viewModel.requestConfirmPopup()
+            val targetIso = intent.getStringExtra(ReminderScheduler.EXTRA_TARGET_DATE_ISO)
+            viewModel.requestConfirmPopup(targetIso)
         }
     }
 }

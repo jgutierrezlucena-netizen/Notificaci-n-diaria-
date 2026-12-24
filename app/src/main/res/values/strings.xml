@@ -21,7 +21,7 @@
     <string name="reminders_sound_title">Sonido de notificación</string>
     <string name="reminders_sound_subtitle">Reproducir sonido al recordar el pago</string>
     <string name="reminders_popup_title">Pestaña emergente</string>
-    <string name="reminders_popup_subtitle">Mostrar aviso al abrir si falta confirmar hoy</string>
+    <string name="reminders_popup_subtitle">Recordar el día anterior y actualizar después de las 12 p. m.</string>
     <string name="action_test_reminder">Probar aviso con sonido</string>
     <string name="popup_confirm_title">Confirma el pago de hoy</string>
     <string name="popup_confirm_subtitle">Aún no has registrado si realizaste el pago de hoy.</string>
@@ -76,4 +76,13 @@
     <string name="schedule_mode_weekdays">Por semana</string>
     <string name="schedule_mode_month_days">Del mes</string>
     <string name="schedule_select_month_days">Elegir días del mes (1–31)</string>
+    <string name="notification_yesterday_title">Pago de ayer sin confirmar</string>
+    <string name="notification_yesterday_body">Aún no registraste si pagaste ayer (%1$s). Toca para confirmar.</string>
+    <string name="popup_confirm_yesterday_title">Confirma el pago de ayer</string>
+    <string name="popup_confirm_yesterday_subtitle">Ayer quedó sin marcar. Confirma si realizaste ese pago.</string>
+    <string name="banner_missed_yesterday">Ayer (%1$s) quedó sin confirmar</string>
+    <string name="action_confirm_now">Confirmar</string>
+    <string name="banner_notifications_disabled">Activa las notificaciones para recibir tus recordatorios diarios</string>
+    <string name="action_enable_notifications">Activar</string>
+    <string name="action_allow_exact_alarms">Permitir alarmas a la hora exacta</string>
 </resources>

@@ -23,6 +23,7 @@ import com.example.update.UpdateCheckResult
 import com.example.update.UpdateChecker
 import com.example.update.UpdateInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -53,14 +55,17 @@ data class MainUiState(
     val isUnlocked: Boolean = true,
     val currentRoute: AppRoute = AppRoute.HOME,
     val today: DateKey = DateUtils.today(),
+    val missedYesterdayDate: DateKey? = null,
+    val popupTargetDate: DateKey? = null,
     val displayedMonth: YearMonthKey = DateUtils.currentYearMonth(),
     val entriesByDate: Map<String, PaymentDayEntity> = emptyMap(),
     val stats: MonthStats = MonthStats(),
     val hasSampleEntries: Boolean = false,
     val preferences: UserPreferences = UserPreferences(),
     val biometricStatus: BiometricStatus = BiometricStatus.UNAVAILABLE,
+    val hasNotificationPermission: Boolean = true,
+    val canScheduleExactAlarms: Boolean = true,
     val feedbackMessage: String? = null,
-    val shouldShowConfirmPopup: Boolean = false,
     val availableUpdate: UpdateInfo? = null,
     val showUpdateBanner: Boolean = false,
     val showUpdateDialog: Boolean = false,
@@ -68,6 +73,9 @@ data class MainUiState(
 ) {
     val todayEntry: PaymentDayEntity?
         get() = entriesByDate[today.toIsoString()]
+
+    val shouldShowConfirmPopup: Boolean
+        get() = popupTargetDate != null
 }
 
 class PagoDiarioViewModel(application: Application) : AndroidViewModel(application) {
@@ -82,8 +90,15 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
     private val isInitialized = MutableStateFlow(false)
     private val feedbackMessage = MutableStateFlow<String?>(null)
     private val biometricStatus = MutableStateFlow(SecurityHelper.checkBiometricStatus(appContext))
-    private val confirmPopupDismissed = MutableStateFlow(false)
-    private val forceShowConfirmPopup = MutableStateFlow(false)
+    private val hasNotificationPermission = MutableStateFlow(
+        ReminderScheduler.hasNotificationPermission(appContext)
+    )
+    private val canScheduleExactAlarms = MutableStateFlow(
+        ReminderScheduler.canScheduleExactAlarms(appContext)
+    )
+    private val dismissedPopupDates = MutableStateFlow<Set<String>>(emptySet())
+    private val forcedPopupDate = MutableStateFlow<DateKey?>(null)
+    private val clockMillis = MutableStateFlow(System.currentTimeMillis())
     private val availableUpdate = MutableStateFlow<UpdateInfo?>(null)
     private val updateBannerDismissed = MutableStateFlow(false)
     private val updateDialogDismissed = MutableStateFlow(false)
@@ -101,9 +116,27 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
             isInitialized,
             feedbackMessage,
             biometricStatus,
-            combine(confirmPopupDismissed, forceShowConfirmPopup) { dismissed, forced -> dismissed to forced }
-        ) { unlocked, ready, msg, bio, popupPair ->
-            InternalUiFlags(unlocked, ready, msg, bio, popupPair.first, popupPair.second)
+            combine(
+                dismissedPopupDates,
+                forcedPopupDate,
+                hasNotificationPermission,
+                canScheduleExactAlarms,
+                clockMillis
+            ) { dismissed, forced, notifPerm, exactAlarm, nowMs ->
+                PopupAndPermFlags(dismissed, forced, notifPerm, exactAlarm, nowMs)
+            }
+        ) { unlocked, ready, msg, bio, extra ->
+            InternalUiFlags(
+                unlocked = unlocked,
+                ready = ready,
+                feedback = msg,
+                bioStatus = bio,
+                dismissedDates = extra.dismissedDates,
+                forcedDate = extra.forcedDate,
+                hasNotifPerm = extra.hasNotifPerm,
+                canExactAlarms = extra.canExactAlarms,
+                nowMillis = extra.nowMillis
+            )
         },
         combine(
             availableUpdate,
@@ -122,15 +155,37 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
         val flags = flows[4] as InternalUiFlags
         val updateFlags = flows[5] as InternalUpdateFlags
 
-        val today = DateUtils.today()
+        val today = DateUtils.dateFromMillis(flags.nowMillis)
+        val hourOfDay = DateUtils.hourOfDayFromMillis(flags.nowMillis)
+        val yesterday = DateUtils.addDays(today, -1)
         val entriesMap = entries.associateBy { it.dateIso }
         val stats = computeStats(month, today, entriesMap, prefs)
         val unlockedNow = !prefs.security.isLockActive || flags.unlocked
-        val todayUnmarked = entriesMap[today.toIsoString()] == null
-        val isScheduledToday = prefs.paymentSchedule.isPaymentDay(today)
-        val showPopup = flags.ready && unlockedNow && route == AppRoute.HOME && (
-            flags.forcePopup || (prefs.reminders.popupPromptEnabled && !flags.popupDismissed && todayUnmarked && isScheduledToday)
-        )
+        val schedule = prefs.paymentSchedule
+
+        val missedYesterday = if (
+            schedule.isPaymentDay(yesterday) && entriesMap[yesterday.toIsoString()] == null
+        ) {
+            yesterday
+        } else {
+            null
+        }
+
+        val popupTarget = if (flags.ready && unlockedNow && route == AppRoute.HOME) {
+            resolvePopupTargetDate(
+                today = today,
+                hourOfDay = hourOfDay,
+                schedule = schedule,
+                entriesMap = entriesMap,
+                popupPromptEnabled = prefs.reminders.popupPromptEnabled,
+                dismissedDates = flags.dismissedDates,
+                forcedDate = flags.forcedDate
+            )
+        } else {
+            null
+        }
+
+        val showPopup = popupTarget != null
         val updateInfo = updateFlags.update
         val showDialog = flags.ready && unlockedNow && !showPopup &&
             updateInfo != null && !updateFlags.dialogDismissed
@@ -142,14 +197,17 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
             isUnlocked = unlockedNow,
             currentRoute = route,
             today = today,
+            missedYesterdayDate = missedYesterday,
+            popupTargetDate = popupTarget,
             displayedMonth = month,
             entriesByDate = entriesMap,
             stats = stats,
             hasSampleEntries = entries.any { it.isSample },
             preferences = prefs,
             biometricStatus = flags.bioStatus,
+            hasNotificationPermission = flags.hasNotifPerm,
+            canScheduleExactAlarms = flags.canExactAlarms,
             feedbackMessage = flags.feedback,
-            shouldShowConfirmPopup = showPopup,
             availableUpdate = updateInfo,
             showUpdateBanner = showBanner,
             showUpdateDialog = showDialog,
@@ -174,11 +232,25 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
             ReminderScheduler.applySettings(appContext, initialPrefs.reminders)
             isInitialized.value = true
         }
+        viewModelScope.launch {
+            while (isActive) {
+                val waitMs = DateUtils.millisUntilNextNoonOrMidnight(System.currentTimeMillis())
+                delay(waitMs)
+                clockMillis.value = System.currentTimeMillis()
+            }
+        }
         checkForUpdates(manual = false)
     }
 
-    fun refreshBiometricStatus() {
+    fun refreshSystemStatuses() {
+        clockMillis.value = System.currentTimeMillis()
         biometricStatus.value = SecurityHelper.checkBiometricStatus(appContext)
+        hasNotificationPermission.value = ReminderScheduler.hasNotificationPermission(appContext)
+        canScheduleExactAlarms.value = ReminderScheduler.canScheduleExactAlarms(appContext)
+        viewModelScope.launch {
+            val prefs = preferencesStore.getSnapshot()
+            ReminderScheduler.applySettings(appContext, prefs.reminders)
+        }
     }
 
     fun suppressNextAutoLock() {
@@ -205,7 +277,7 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
 
     fun navigateTo(route: AppRoute) {
         if (route == AppRoute.SETTINGS) {
-            refreshBiometricStatus()
+            refreshSystemStatuses()
         }
         currentRoute.value = route
     }
@@ -223,19 +295,34 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
     fun markToday(status: PaymentStatus) {
         val today = DateUtils.today()
         displayedMonth.value = YearMonthKey(today.year, today.month)
-        confirmPopupDismissed.value = true
-        forceShowConfirmPopup.value = false
+        dismissedPopupDates.update { it + today.toIsoString() }
+        if (forcedPopupDate.value == today) {
+            forcedPopupDate.value = null
+        }
         markDay(today, status)
     }
 
-    fun requestConfirmPopup() {
+    fun markPopupDay(dateKey: DateKey, status: PaymentStatus) {
+        displayedMonth.value = YearMonthKey(dateKey.year, dateKey.month)
+        dismissedPopupDates.update { it + dateKey.toIsoString() }
+        if (forcedPopupDate.value == dateKey) {
+            forcedPopupDate.value = null
+        }
+        markDay(dateKey, status)
+    }
+
+    fun requestConfirmPopup(targetDateIso: String? = null) {
         currentRoute.value = AppRoute.HOME
-        forceShowConfirmPopup.value = true
+        val parsed = targetDateIso?.let { DateKey.fromIsoString(it) } ?: DateUtils.today()
+        forcedPopupDate.value = parsed
     }
 
     fun dismissConfirmPopup() {
-        confirmPopupDismissed.value = true
-        forceShowConfirmPopup.value = false
+        val currentTarget = uiState.value.popupTargetDate
+        if (currentTarget != null) {
+            dismissedPopupDates.update { it + currentTarget.toIsoString() }
+        }
+        forcedPopupDate.value = null
     }
 
     fun clearDay(dateKey: DateKey) {
@@ -270,6 +357,8 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
 
     fun clearSampleEntries() {
         viewModelScope.launch {
+            val yesterdayIso = DateUtils.addDays(DateUtils.today(), -1).toIsoString()
+            dismissedPopupDates.update { it + yesterdayIso }
             repository.deleteSampleEntries()
             feedbackMessage.value = "Días de ejemplo borrados"
         }
@@ -277,6 +366,8 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
 
     fun clearEntireCalendar() {
         viewModelScope.launch {
+            val yesterdayIso = DateUtils.addDays(DateUtils.today(), -1).toIsoString()
+            dismissedPopupDates.update { it + yesterdayIso }
             repository.clearAll()
             feedbackMessage.value = "Calendario borrado"
         }
@@ -293,6 +384,8 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
             preferencesStore.setReminderEnabled(enabled)
             val updated = uiState.value.preferences.reminders.copy(enabled = enabled)
             ReminderScheduler.applySettings(appContext, updated)
+            hasNotificationPermission.value = ReminderScheduler.hasNotificationPermission(appContext)
+            canScheduleExactAlarms.value = ReminderScheduler.canScheduleExactAlarms(appContext)
         }
     }
 
@@ -344,6 +437,7 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
             context = appContext,
             soundEnabled = sound
         )
+        hasNotificationPermission.value = ReminderScheduler.hasNotificationPermission(appContext)
         feedbackMessage.value = if (sent) {
             "Notificación de prueba enviada"
         } else {
@@ -504,7 +598,6 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
             ?: if (schedule.isEveryDay) month.daysInMonth() else schedule.scheduledDaysCountInMonth(month)
         val daysUnpaid = (daysToPay - paidInMonth).coerceAtLeast(0)
 
-        // Streak counting backwards across scheduled payment days
         val todayPaid = entriesMap[today.toIsoString()]?.paymentStatus == PaymentStatus.PAID
         var cursor = if (todayPaid) today else DateUtils.addDays(today, -1)
         var streak = 0
@@ -535,13 +628,24 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
+    private data class PopupAndPermFlags(
+        val dismissedDates: Set<String>,
+        val forcedDate: DateKey?,
+        val hasNotifPerm: Boolean,
+        val canExactAlarms: Boolean,
+        val nowMillis: Long
+    )
+
     private data class InternalUiFlags(
         val unlocked: Boolean,
         val ready: Boolean,
         val feedback: String?,
         val bioStatus: BiometricStatus,
-        val popupDismissed: Boolean,
-        val forcePopup: Boolean
+        val dismissedDates: Set<String>,
+        val forcedDate: DateKey?,
+        val hasNotifPerm: Boolean,
+        val canExactAlarms: Boolean,
+        val nowMillis: Long
     )
 
     private data class InternalUpdateFlags(
@@ -554,5 +658,32 @@ class PagoDiarioViewModel(application: Application) : AndroidViewModel(applicati
     companion object {
         const val MAX_FAILED_ATTEMPTS = 5
         const val LOCKOUT_DURATION_MS = 30_000L
+
+        fun resolvePopupTargetDate(
+            today: DateKey,
+            hourOfDay: Int,
+            schedule: PaymentSchedule,
+            entriesMap: Map<String, PaymentDayEntity>,
+            popupPromptEnabled: Boolean,
+            dismissedDates: Set<String>,
+            forcedDate: DateKey?
+        ): DateKey? {
+            if (forcedDate != null) return forcedDate
+            if (!popupPromptEnabled) return null
+
+            val yesterday = DateUtils.addDays(today, -1)
+            val yesterdayPending = schedule.isPaymentDay(yesterday) &&
+                entriesMap[yesterday.toIsoString()] == null &&
+                yesterday.toIsoString() !in dismissedDates
+
+            if (yesterdayPending) return yesterday
+
+            val isAfterNoon = hourOfDay >= 12
+            val todayPending = schedule.isPaymentDay(today) &&
+                entriesMap[today.toIsoString()] == null &&
+                today.toIsoString() !in dismissedDates
+
+            return if (isAfterNoon && todayPending) today else null
+        }
     }
 }

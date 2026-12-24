@@ -3,6 +3,7 @@ package com.example.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -444,6 +445,49 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = RoyalBlue
                             )
+                        }
+                    }
+
+                    if (reminders.enabled &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        !state.canScheduleExactAlarms
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onBeforeLaunchExternal()
+                                    val alarmIntent = Intent(
+                                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                    runCatching { context.startActivity(alarmIntent) }
+                                }
+                                .testTag("allow_exact_alarms_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = UnpaidRed.copy(alpha = 0.1f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Schedule,
+                                    contentDescription = null,
+                                    tint = UnpaidRed,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.action_allow_exact_alarms),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = UnpaidRed
+                                )
+                            }
                         }
                     }
                 }

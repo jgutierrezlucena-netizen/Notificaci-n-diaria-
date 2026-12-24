@@ -1,5 +1,9 @@
 package com.example.ui
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,6 +41,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Settings
@@ -56,15 +62,18 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -106,14 +115,41 @@ fun HomeScreen(
     onClearSample: () -> Unit,
     onOpenSettings: () -> Unit,
     onLockNow: () -> Unit,
+    onRefreshPermissions: () -> Unit,
     onBeforeLaunchExternalPicker: () -> Unit,
     onUpdateClick: (String) -> Unit,
     onDismissUpdateBanner: () -> Unit
 ) {
+    val context = LocalContext.current
     var selectedDate by remember { mutableStateOf<DateKey?>(null) }
     var receiptTargetDate by remember { mutableStateOf<DateKey?>(null) }
     var previewReceiptDate by remember { mutableStateOf<DateKey?>(null) }
     var showScheduleDialog by remember { mutableStateOf(false) }
+    var askedNotificationOnce by rememberSaveable { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        onRefreshPermissions()
+    }
+
+    LaunchedEffect(
+        state.isReady,
+        state.preferences.reminders.enabled,
+        state.hasNotificationPermission,
+        askedNotificationOnce
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            state.isReady &&
+            state.preferences.reminders.enabled &&
+            !state.hasNotificationPermission &&
+            !askedNotificationOnce
+        ) {
+            askedNotificationOnce = true
+            onBeforeLaunchExternalPicker()
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -249,8 +285,10 @@ fun HomeScreen(
                             text = stringResource(R.string.btn_yes_paid),
                             fontFamily = DisplayFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 21.sp,
-                            letterSpacing = 0.5.sp
+                            fontSize = 20.sp,
+                            letterSpacing = 0.5.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
 
@@ -282,8 +320,10 @@ fun HomeScreen(
                             text = stringResource(R.string.btn_no_paid),
                             fontFamily = DisplayFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 21.sp,
-                            letterSpacing = 0.5.sp
+                            fontSize = 20.sp,
+                            letterSpacing = 0.5.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -367,6 +407,103 @@ fun HomeScreen(
                     onDismissClick = onDismissUpdateBanner
                 )
                 Spacer(modifier = Modifier.height(16.dp))
+            }
+
+            if (state.preferences.reminders.enabled && !state.hasNotificationPermission) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = UnpaidRed.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, UnpaidRed.copy(alpha = 0.25f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsOff,
+                            contentDescription = null,
+                            tint = UnpaidRed,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(R.string.banner_notifications_disabled),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = NavyInk,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                onBeforeLaunchExternalPicker()
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !askedNotificationOnce) {
+                                    askedNotificationOnce = true
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    }
+                                    runCatching { context.startActivity(intent) }
+                                }
+                            },
+                            modifier = Modifier.testTag("enable_notifications_banner_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_enable_notifications),
+                                fontWeight = FontWeight.Bold,
+                                color = UnpaidRed
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+
+            val missedYesterday = state.missedYesterdayDate
+            if (missedYesterday != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = SurfaceCard,
+                    border = BorderStroke(1.dp, RoyalBlue.copy(alpha = 0.25f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = null,
+                            tint = RoyalBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.banner_missed_yesterday,
+                                DateUtils.formatFullSpanishDate(missedYesterday)
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = NavyInk,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { selectedDate = missedYesterday },
+                            modifier = Modifier.testTag("confirm_missed_yesterday_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_confirm_now),
+                                fontWeight = FontWeight.Bold,
+                                color = RoyalBlue
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
             // Month navigation header

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,7 +52,8 @@ import com.example.ui.theme.UnpaidRed
 
 @Composable
 fun ConfirmTodayPopupDialog(
-    today: DateKey,
+    targetDate: DateKey,
+    isYesterday: Boolean,
     dailyAmount: Long?,
     onConfirmPaid: () -> Unit,
     onConfirmUnpaid: () -> Unit,
@@ -96,7 +98,10 @@ fun ConfirmTodayPopupDialog(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
-                    text = stringResource(R.string.popup_confirm_title),
+                    text = stringResource(
+                        if (isYesterday) R.string.popup_confirm_yesterday_title
+                        else R.string.popup_confirm_title
+                    ),
                     fontFamily = DisplayFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 30.sp,
@@ -108,7 +113,10 @@ fun ConfirmTodayPopupDialog(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = stringResource(R.string.popup_confirm_subtitle),
+                    text = stringResource(
+                        if (isYesterday) R.string.popup_confirm_yesterday_subtitle
+                        else R.string.popup_confirm_subtitle
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = SlateMuted,
                     textAlign = TextAlign.Center
@@ -125,7 +133,7 @@ fun ConfirmTodayPopupDialog(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = DateUtils.formatFullSpanishDate(today),
+                            text = DateUtils.formatFullSpanishDate(targetDate),
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontWeight = FontWeight.SemiBold
                             ),
@@ -158,13 +166,16 @@ fun ConfirmTodayPopupDialog(
                             .testTag("popup_btn_no_paid"),
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.5.dp, UnpaidRed),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = UnpaidRed)
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = UnpaidRed),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.btn_no_paid),
                             fontFamily = DisplayFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 19.sp
+                            fontSize = 17.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
 
@@ -178,7 +189,8 @@ fun ConfirmTodayPopupDialog(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = PaidGreen,
                             contentColor = PureWhite
-                        )
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Check,
@@ -190,7 +202,9 @@ fun ConfirmTodayPopupDialog(
                             text = stringResource(R.string.btn_yes_paid),
                             fontFamily = DisplayFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 19.sp
+                            fontSize = 17.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

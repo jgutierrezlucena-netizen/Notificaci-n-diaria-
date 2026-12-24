@@ -87,12 +87,38 @@ data class YearMonthKey(
 
 object DateUtils {
     fun today(): DateKey {
-        val cal = Calendar.getInstance()
+        return dateFromMillis(System.currentTimeMillis())
+    }
+
+    fun dateFromMillis(millis: Long): DateKey {
+        val cal = Calendar.getInstance().apply { timeInMillis = millis }
         return DateKey(
             year = cal.get(Calendar.YEAR),
             month = cal.get(Calendar.MONTH) + 1,
             day = cal.get(Calendar.DAY_OF_MONTH)
         )
+    }
+
+    fun hourOfDayFromMillis(millis: Long): Int {
+        val cal = Calendar.getInstance().apply { timeInMillis = millis }
+        return cal.get(Calendar.HOUR_OF_DAY)
+    }
+
+    fun millisUntilNextNoonOrMidnight(nowMillis: Long = System.currentTimeMillis()): Long {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val target = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (cal.get(Calendar.HOUR_OF_DAY) < 12) {
+                set(Calendar.HOUR_OF_DAY, 12)
+            } else {
+                set(Calendar.HOUR_OF_DAY, 0)
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+        return (target.timeInMillis - nowMillis).coerceAtLeast(1_000L) + 500L
     }
 
     fun currentYearMonth(): YearMonthKey {
