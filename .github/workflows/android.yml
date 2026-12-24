@@ -6,6 +6,9 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,9 +27,12 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Actualizar versionCode y versionName automáticamente
+        id: version
         run: |
           VERSION_CODE=$((10 + ${{ github.run_number }}))
           VERSION_NAME="1.0.$VERSION_CODE"
+          echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "Usando versionCode=$VERSION_CODE y versionName=$VERSION_NAME"
           if [ -f app/build.gradle.kts ]; then
             sed -i -E "s/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = $VERSION_CODE/" app/build.gradle.kts
@@ -79,11 +85,19 @@ jobs:
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
           "$BUILD_TOOLS/apksigner" verify PagoDiario-signed.apk
 
-      - name: Subir APK firmado
+      - name: Subir APK firmado como Artifact
         uses: actions/upload-artifact@v4
         with:
           name: PagoDiario-signed-APK
           path: PagoDiario-signed.apk
+
+      - name: Publicar en GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.name }}
+          name: PagoDiario v${{ steps.version.outputs.name }}
+          files: PagoDiario-signed.apk
+          body: "Compilación automática firmada (versionCode ${{ steps.version.outputs.code }})."
 
       - name: Limpiar keystore temporal
         if: always()
