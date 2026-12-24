@@ -849,6 +849,17 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = "PagoDiario · Versión ${BuildConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.bodySmall,
+                color = SlateMuted,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .testTag("settings_version_footer")
+            )
         }
     }
 

@@ -80,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.DateKey
 import com.example.data.DateUtils
@@ -201,35 +202,53 @@ fun HomeScreen(
                     .padding(horizontal = 20.dp)
                     .padding(top = 4.dp, bottom = 24.dp)
             ) {
-                // Top action row (Lock button if enabled + Settings gear)
+                // Top action row (Version badge on left + Lock & Settings on right)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (state.preferences.security.isLockActive) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = PureWhite.copy(alpha = 0.16f),
+                        modifier = Modifier.testTag("home_version_badge")
+                    ) {
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.3.sp
+                            ),
+                            color = PureWhite.copy(alpha = 0.92f),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (state.preferences.security.isLockActive) {
+                            IconButton(
+                                onClick = onLockNow,
+                                modifier = Modifier.testTag("lock_now_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = stringResource(R.string.cd_lock_app),
+                                    tint = PureWhite.copy(alpha = 0.9f),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
                         IconButton(
-                            onClick = onLockNow,
-                            modifier = Modifier.testTag("lock_now_button")
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("open_settings_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = stringResource(R.string.cd_lock_app),
-                                tint = PureWhite.copy(alpha = 0.9f),
-                                modifier = Modifier.size(22.dp)
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = stringResource(R.string.cd_settings),
+                                tint = PureWhite,
+                                modifier = Modifier.size(25.dp)
                             )
                         }
-                    }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("open_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = stringResource(R.string.cd_settings),
-                            tint = PureWhite,
-                            modifier = Modifier.size(25.dp)
-                        )
                     }
                 }
 
