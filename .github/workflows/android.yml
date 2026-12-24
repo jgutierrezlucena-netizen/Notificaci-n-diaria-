@@ -42,10 +42,16 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
+          REAL_ALIAS=$(keytool -list -keystore my-upload-key.jks -storepass "$KEYSTORE_PASSWORD" | grep "PrivateKeyEntry" | head -n 1 | cut -d',' -f1 | xargs)
+          if [ -z "$REAL_ALIAS" ]; then
+            echo "No se encontró PrivateKeyEntry; usando KEY_ALIAS."
+            REAL_ALIAS="$KEY_ALIAS"
+          fi
+          echo "Firmando con alias: $REAL_ALIAS"
           ./gradlew clean assembleRelease \
             -Pandroid.injected.signing.store.file="$PWD/my-upload-key.jks" \
             -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
-            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.alias="$REAL_ALIAS" \
             -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
             --stacktrace
 
